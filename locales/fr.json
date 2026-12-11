@@ -217,7 +217,6 @@
  "Keep": "Conserver",
  "Keep this setting?": "Conserver ce réglage ?",
  "Keeps your apps": "Conserve vos applis",
- "Key saved": "Clé enregistrée",
  "Keyboard": "Clavier",
  "Landscapes, new every day": "Paysages, un par jour",
  "Language": "Langue",
@@ -406,7 +405,6 @@
  "See available networks and connect": "Voir les réseaux et se connecter",
  "September": "septembre",
  "Set up PIN": "Configurer le PIN",
- "Set up the SteamGridDB key first": "Configurez d’abord la clé SteamGridDB",
  "Settings": "Paramètres",
  "Settings reset": "Réglages réinitialisés",
  "Show YouTube on Home": "Afficher YouTube à l’accueil",
@@ -435,7 +433,6 @@
  "Start after": "Démarrer après",
  "Start now": "Lancer maintenant",
  "Startup lock on": "Verrouillage au démarrage activé",
- "SteamGridDB key": "Clé SteamGridDB",
  "Stereo": "Stéréo",
  "Subscriptions": "Abonnements",
  "Subscriptions row": "Rangée Abonnements",
@@ -530,7 +527,6 @@
  "Your account": "Votre compte",
  "invalid backup": "sauvegarde non valide",
  "kscreen-doctor did not respond": "kscreen-doctor ne répond pas",
- "steamgriddb.com > Preferences > API": "steamgriddb.com > Preferences > API",
  "will shut down": "extinction",
  "will sleep": "mise en veille",
  "{0}  ·  App": "{0}  ·  Application",
@@ -799,6 +795,5 @@
  "Download from a URL": "Télécharger depuis une URL",
  "BIOS address": "Adresse du BIOS",
  "Not a web address": "Ce n'est pas une adresse web",
- "A file, a zip or a GitHub folder": "Un fichier, un zip ou un dossier GitHub",
- "Built in": "Intégrée"
+ "A file, a zip or a GitHub folder": "Un fichier, un zip ou un dossier GitHub"
 }

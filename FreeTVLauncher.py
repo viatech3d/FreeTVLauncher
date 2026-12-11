@@ -185,7 +185,7 @@ class FreeTVLauncher(QMainWindow):
         self._unfocused = 0                # ticks without the focus while locked
         self.session_ending = False
         self.recents = list(self.config_data.get('recents', []))
-        self.own_steamgriddb_key = self.config_data.get('steamgriddb_api_key', '')
+        self.steamgriddb_api_key = builtin_key.steamgriddb()
         self.version = VERSION
         self.user_data_dir = USER_DATA_DIR
         self.backup_dir = BACKUP_DIR
@@ -519,7 +519,6 @@ class FreeTVLauncher(QMainWindow):
                 shutil.copy(self.config_file, f'{self.config_file}.corrupt')
                 data = {}
         data.setdefault('apps', [])
-        data.setdefault('steamgriddb_api_key', '')
         return data
 
     def _move_desktop_tile(self):
@@ -539,7 +538,7 @@ class FreeTVLauncher(QMainWindow):
             clean.append(entry)
         data['apps'] = clean
         data['recents'] = self.recents[:10]
-        data['steamgriddb_api_key'] = self.own_steamgriddb_key
+        data.pop('steamgriddb_api_key', None)         # an old key of the user is dropped
         try:
             data.update(self.background_manager.get_config())
         except Exception:
@@ -750,20 +749,8 @@ class FreeTVLauncher(QMainWindow):
         self.save_config()
         self.home.rebuild()
 
-    @property
-    def steamgriddb_api_key(self):
-        """The user's key, else the one that comes with the launcher."""
-        return self.own_steamgriddb_key or builtin_key.steamgriddb()
-
-    def set_api_key(self, key):
-        self.own_steamgriddb_key = key.strip()
-        self.covers = CoverSource(self.steamgriddb_api_key, TILES_DIR)
-        self.save_config()
-
     def download_missing_covers(self, silent=False, names=None):
         if not self.steamgriddb_api_key:
-            if not silent:
-                self.toast(tr('Set up the SteamGridDB key first'), 'key')
             return
         if names is None:
             names = [a['name'] for a in self.apps if not a.get('builtin') and not self.art.art_path(a)]

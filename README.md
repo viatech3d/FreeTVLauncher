@@ -119,8 +119,7 @@ Apps are shown in rows. The ones open are in the first row: OK returns to them.
 - **Move a row**: press Left on its first item, then OK. Up and Down move it, OK saves.
 - **Rows**: choose them in Settings > Home screen.
 - **Covers**: edit the app and pick a picture, or download one from
-  [SteamGridDB](https://www.steamgriddb.com). A key comes with the launcher; use your own in
-  Settings if you prefer.
+  [SteamGridDB](https://www.steamgriddb.com).
 
 Search finds your apps:
 

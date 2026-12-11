@@ -153,10 +153,6 @@ def apps_page(L):
         Item('toggle', tr('Download covers automatically'), tr('On startup and when adding apps'), icon='cloud_download',
              value=lambda: L.config_data.get('auto_download', True),
              on=lambda: L.set_option('auto_download', not L.config_data.get('auto_download', True))),
-        Item('action', tr('SteamGridDB key'), lambda: ('••••' + L.own_steamgriddb_key[-4:]) if L.own_steamgriddb_key else tr('Built in'),
-             icon='key', on=lambda: L.panel.text_input(tr('SteamGridDB key'), L.own_steamgriddb_key,
-                                                       lambda v: (L.set_api_key(v), L.toast(tr('Key saved'), 'key')),
-                                                       desc=tr('steamgriddb.com > Preferences > API'))),
     ])
 
 
@@ -308,9 +304,6 @@ def cover_page(L, app):
         L.update_app(app, icon=str(path))
 
     def download():
-        if not L.steamgriddb_api_key:
-            L.toast(tr('Set up the SteamGridDB key first'), 'key')
-            return
         L.download_missing_covers(names=[app['name']])
 
     def rename_search():
@@ -1116,7 +1109,7 @@ def system_page(L):
 
 def reset_settings(L, backup):
     backup()
-    keep = {k: L.config_data[k] for k in ('apps', 'steamgriddb_api_key', 'categories') if k in L.config_data}
+    keep = {k: L.config_data[k] for k in ('apps', 'categories') if k in L.config_data}
     L.config_data = dict(keep)
     L.sound_manager.enabled = False
     L.save_config()
