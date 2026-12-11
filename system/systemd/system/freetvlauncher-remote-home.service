@@ -1,0 +1,18 @@
+[Unit]
+Description=FreeTVLauncher remote Home/Menu button listener
+After=multi-user.target
+
+[Service]
+Type=simple
+User=@USER@
+SupplementaryGroups=input
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=DISPLAY=:0
+ExecStart=/usr/bin/python3 @HOME@/.local/bin/freetvlauncher-home-listener.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FreeTVLauncher
+Comment=TV home screen
+Exec="@APPDIR@/scripts/launcher.sh"
+Icon=@APPDIR@/assets/icons/logo.png
+Terminal=false
+Categories=AudioVideo;
+StartupWMClass=FreeTVLauncher

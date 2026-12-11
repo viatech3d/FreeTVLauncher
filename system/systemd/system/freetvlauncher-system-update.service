@@ -1,0 +1,19 @@
+[Unit]
+Description=FreeTVLauncher: update system packages (APT)
+After=network-online.target
+Wants=network-online.target
+
+# Started by FreeTVLauncher (Ajustes > Sistema > Actualizaciones) through
+# `systemctl start --no-block`; allowed without password by
+# /etc/polkit-1/rules.d/50-freetvlauncher-system-update.rules.
+[Service]
+Type=oneshot
+Environment=DEBIAN_FRONTEND=noninteractive
+Environment=NEEDRESTART_MODE=a
+ExecStart=/usr/bin/apt-get -q -o DPkg::Lock::Timeout=600 update
+# APT's progress, read by FreeTVLauncher; the folder goes away with the unit
+RuntimeDirectory=freetvlauncher-update
+ExecStart=/bin/sh -c 'exec /usr/bin/apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o APT::Status-Fd=3 upgrade --with-new-pkgs 3>/run/freetvlauncher-update/status'
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

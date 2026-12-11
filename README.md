@@ -1,0 +1,305 @@
+# FreeTVLauncher
+
+Android TV style home screen for a Linux living-room PC, used with a remote or a gamepad.
+
+![Home screen](screenshots/home.jpg)
+
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/viatech3d)
+
+If you enjoy this project, you can support it on
+[Buy Me a Coffee](https://buymeacoffee.com/viatech3d). Thank you!
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [First steps](#first-steps)
+- [Controls](#controls)
+- [Home screen](#home-screen)
+- [Store](#store)
+- [YouTube](#youtube)
+- [Settings](#settings)
+- [Notifications](#notifications)
+- [Parental control](#parental-control)
+- [Desktop mode and kiosk lock](#desktop-mode-and-kiosk-lock)
+- [Updates](#updates)
+- [Troubleshooting](#troubleshooting)
+- [Uninstall](#uninstall)
+- [Command line](#command-line)
+- [Privacy](#privacy)
+- [Development](#development)
+
+## Features
+
+- Home screen with app rows, search and an app picker (`.desktop`, Flatpak, Snap)
+- Store with apps from Flathub, installed without a password
+- YouTube recommendations and subscriptions on the home screen
+- Several apps open at once, as on a TV
+- Wallpaper and screensaver: color, photos, online photos or video
+- Network, Bluetooth, sound, display and update settings, all from the remote
+- Notifications, sleep timer, parental control, button remapping
+- Kiosk lock: nobody leaves the launcher by accident
+- Automatic updates
+- English, Spanish, French, German and Italian
+
+## Requirements
+
+- Linux with Python 3.10 or higher
+- `git`
+- A remote, a gamepad or a keyboard
+
+Developed on Kubuntu (Plasma, Wayland). Display settings need `kscreen-doctor` and system
+updates need APT. PipeWire, BlueZ and NetworkManager are optional. The installer adds
+`libmpv`, Flatpak and Flathub.
+
+## Install
+
+```bash
+git clone https://github.com/viatech3d/FreeTVLauncher.git
+cd FreeTVLauncher
+./scripts/install.sh --system
+```
+
+Then restart the computer, or start it now:
+
+```bash
+systemctl --user restart freetvlauncher
+```
+
+Pick how much to install:
+
+| Command | You get | Password |
+|---|---|---|
+| `./scripts/install.sh` | The app and its menu entry | No |
+| `./scripts/install.sh --kiosk` | Also starts with the session | No |
+| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, system updates | Yes |
+
+For a TV, use `--system`. Without it, start the launcher from the application menu or with
+`./scripts/launcher.sh`.
+
+The installed files point to this folder. If you move it, run the installer again.
+
+## First steps
+
+1. Open **Store**, pick the apps you want and install them. They are added to the home screen.
+2. Apps already on the computer: **Settings > Apps**.
+3. Set your wallpaper in **Settings > Wallpaper**.
+4. Pair a Bluetooth remote or gamepad in **Settings > Remotes and accessories**.
+5. If children use the TV, set a PIN in **Settings > System > Parental control**.
+
+The language follows the system. To change it: **Settings > System > Language**.
+
+## Controls
+
+| Action | Remote / keyboard | Gamepad |
+|---|---|---|
+| Move | Arrows | D-pad, left stick |
+| Open | OK / Enter | A |
+| Options of an item | Hold OK, or Menu / `E` | Hold A, or X |
+| Back | Back / Esc | B |
+| Search | `F` | Y |
+| Quick settings | `S` | Start |
+| Volume | Volume keys, `+` `-` | LT / RT |
+
+With `--system`, these work over any app:
+
+| Button | Action |
+|---|---|
+| Home | Back to the launcher. The app stays open, paused |
+| Home, held | Close the app |
+| Menu | Play / pause |
+| Menu, held | On-screen keyboard |
+
+## Home screen
+
+Apps are shown in rows. The ones open are in the first row: OK returns to them.
+
+- **Options of an app** (hold OK): favorite, move, edit, close.
+- **Move a row**: press Left on its first item, then OK. Up and Down move it, OK saves.
+- **Rows**: choose them in Settings > Home screen.
+- **Covers**: edit the app and pick a picture, or download one with a free
+  [SteamGridDB](https://www.steamgriddb.com) key.
+
+Search finds your apps:
+
+![Search](screenshots/search.jpg)
+
+## Store
+
+Apps from Flathub, installed for your user. No password, no terminal.
+
+- **Integrated**: the apps the launcher does more with, such as VacuumTube, which brings
+  YouTube to the home screen.
+- **Popular, Video, Music, Games**: the most installed ones.
+- **Installed** and **Search**.
+
+OK on an app to install, open or remove it.
+
+## YouTube
+
+1. Install **VacuumTube** from the store.
+2. Open it and sign in.
+
+The home screen then shows your recommendations and subscriptions. Turn the rows off in
+Settings > YouTube.
+
+## Settings
+
+The gear on the home screen opens the settings. `S` or Start opens the quick ones.
+
+| Quick settings | Settings |
+|---|---|
+| ![Quick settings](screenshots/quick-settings.jpg) | ![Settings](screenshots/settings.jpg) |
+
+| Section | What is there |
+|---|---|
+| Network & Internet | Wi-Fi and cable |
+| YouTube | Home screen rows |
+| Apps | Add, edit and remove apps, categories, covers |
+| Home screen | Rows, clock, sounds |
+| Wallpaper | Color, photo, slideshow, online photos, video |
+| Screensaver | When it starts and what it shows |
+| Display and sound | Resolution, refresh rate, audio output |
+| Remotes and accessories | Bluetooth, button remapping, on-screen keyboard |
+| System | Updates, language, parental control, kiosk lock, power, backup |
+
+![System settings](screenshots/system.jpg)
+
+When nobody is using the TV, the screensaver starts and later the computer sleeps, never
+during playback (30 minutes by default, needs `--system`).
+
+**On-screen keyboard**: hold Menu over an app. It works on X11 apps. For Wayland apps it
+needs Plasma, turned on in Remotes and accessories; Chromium based ones also need
+`--enable-wayland-ime`.
+
+## Notifications
+
+The bell keeps what needs attention: updates available or installed, restart pending,
+failed updates and missing system services.
+
+![Notifications](screenshots/notifications.jpg)
+
+OK opens it, Right dismisses it. Everything else is only shown for a moment.
+
+## Parental control
+
+Settings > System > Parental control. Choose a PIN and a security question, used if you
+forget it.
+
+The PIN is asked at power-on, to install or remove apps, to enter desktop mode and to turn
+off the kiosk lock.
+
+## Desktop mode and kiosk lock
+
+With `--system` or `--kiosk`, the shortcuts that would leave the launcher do nothing: the
+Windows key, Alt+Tab, Alt+F4, Alt+F2, Alt+Space, Alt+Esc, Ctrl+Esc, Ctrl+F1-F12,
+Ctrl+Alt+anything, Print Screen and the keys that open programs. The window cannot be
+closed, and on KDE the screen corners are off. Touchpad gestures are not blocked.
+The keyboard part needs `--system`.
+
+To use the computer as usual, enter **desktop mode**:
+
+| How | |
+|---|---|
+| Settings > Enter desktop mode | Closes the open apps, then shows the desktop |
+| Hold Ctrl+Alt+Esc for 5 seconds | Emergency exit |
+| `freetvlauncher-ctl desktop` | Over SSH |
+
+Return with the Home button, from the taskbar or from the application menu.
+
+To turn the lock off for good: Settings > System > Lock keyboard shortcuts.
+
+## Updates
+
+FreeTVLauncher looks for a new version and installs it when the TV is not in use. Turn it
+off in Settings > System > Updates, where apps and system packages are updated too.
+
+A git clone is only updated on `main` without local changes. If a version changes the
+system services, a notification asks to install them.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| The keyboard does nothing | `systemctl --user stop freetvlauncher` over SSH, or restart the computer |
+| Home and Menu buttons do nothing | `./scripts/install.sh --system` |
+| Shortcuts are not blocked | `./scripts/install.sh --system`, and check Settings > System > Lock keyboard shortcuts |
+| The store is empty | Check the network, and that `flatpak` is installed |
+
+Log: `journalctl --user -u freetvlauncher`
+
+## Uninstall
+
+```bash
+systemctl --user disable --now freetvlauncher
+rm ~/.config/systemd/user/freetvlauncher.service
+rm ~/.local/share/applications/freetvlauncher.desktop
+rm ~/.local/bin/freetvlauncher-*
+```
+
+If installed with `--system`:
+
+```bash
+sudo systemctl disable --now freetvlauncher-remote-home
+sudo rm /etc/systemd/system/freetvlauncher-*.service
+sudo rm /etc/polkit-1/rules.d/50-freetvlauncher-system-update.rules
+sudo rm /etc/udev/rules.d/60-freetvlauncher-uinput.rules
+sudo rm /etc/modules-load.d/freetvlauncher.conf
+```
+
+Then delete the launcher folder and, for the settings,
+`~/.config/FreeTVLauncher/`.
+
+## Command line
+
+```bash
+freetvlauncher-ctl state|info|show|close|home|quick|desktop|resume
+freetvlauncher-ctl launch <app name>
+freetvlauncher-ctl video <youtube id>
+```
+
+## Privacy
+
+Settings stay in `~/.config/FreeTVLauncher/`.
+
+- The YouTube rows read the session VacuumTube stores locally and send it only to Google.
+  They use an unofficial API and can be turned off.
+- `--system` installs a service that reads the remote and the keyboard. It stores and
+  sends nothing.
+- It also installs a polkit rule that lets your user start the system upgrade without a
+  password, and a udev rule that gives the logged in user a virtual keyboard
+  (`/dev/uinput`).
+
+## Development
+
+| Path | Content |
+|---|---|
+| `scripts/` | Installer, start and release scripts |
+| `system/` | Helper commands, services and permissions |
+| `modules/`, `locales/`, `assets/` | Application |
+| `tests/` | Tests |
+
+```bash
+venv/bin/python -m unittest discover tests
+```
+
+- Notifications, desktop mode and kiosk lock: [modules/KIOSK.md](modules/KIOSK.md)
+- Scripts that run once on update: [scripts/updates/README.md](scripts/updates/README.md)
+- Translating: copy `locales/es.json` to `locales/<code>.json` and translate the values.
+- Own app banners (16:9) go in `assets/art/`.
+
+Releases are published by hand: Actions > Release > Run workflow, with a version `X.Y.Z`
+and an optional short text (200 characters) shown in the update notice.
+
+## Support the project
+
+If FreeTVLauncher is useful to you, you can buy me a coffee:
+
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/viatech3d)
+
+## License
+
+MIT, see [LICENSE](LICENSE). Roboto and Material Icons are under Apache 2.0.
+
+FreeTVLauncher is not affiliated with Google. Names and trademarks belong to their owners.

@@ -1,0 +1,53 @@
+name: Release
+
+# Only by hand: Actions > Release > Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (X.Y.Z)
+        required: true
+      notes:
+        description: What is new (short, shown in the app)
+        required: false
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Stamp version
+        run: python3 scripts/release.py "$VERSION" "$GITHUB_REPOSITORY" "$NOTES"
+
+      - name: Commit and tag
+        run: |
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+          git diff --quiet || git commit -am "Release $VERSION"
+          git tag "v$VERSION"
+
+      - name: Package
+        run: |
+          name="freetvlauncher-$VERSION.tar.gz"
+          git ls-files > .release-files
+          git archive --prefix=freetvlauncher/ --add-file=.release-files -o "$name" HEAD
+          sha256sum "$name" > "$name.sha256"
+
+      - name: Publish
+        run: |
+          git push --atomic origin HEAD:main "v$VERSION"
+          gh release create "v$VERSION" --title "FreeTVLauncher $VERSION" --notes "$NOTES" \
+            "freetvlauncher-$VERSION.tar.gz" "freetvlauncher-$VERSION.tar.gz.sha256"

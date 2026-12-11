@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Send a command to the running FreeTVLauncher.
+
+  freetvlauncher-ctl state    -> foreground | app | background  (exit 1 if not running)
+  freetvlauncher-ctl show     -> launcher to the front, open apps keep running
+  freetvlauncher-ctl close    -> close the app on screen
+  freetvlauncher-ctl home     -> Inicio, first app focused
+  freetvlauncher-ctl quick    -> open quick settings
+  freetvlauncher-ctl desktop  -> desktop mode: close everything, free the keyboard
+  freetvlauncher-ctl resume   -> back to the last app used
+  freetvlauncher-ctl keyboard -> on-screen keyboard over an X11 app
+  freetvlauncher-ctl launch <app name>   -> open an app of the home screen
+  freetvlauncher-ctl video <youtube id>  -> play a YouTube video in the YouTube app
+"""
+import os
+import socket
+import sys
+
+
+def send(cmd, timeout=2.0):
+    path = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}', 'freetvlauncher.sock')
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(path)
+    s.sendall((cmd + '\n').encode())
+    data = b''
+    try:
+        while True:
+            chunk = s.recv(256)
+            if not chunk:
+                break
+            data += chunk
+    except socket.timeout:
+        pass
+    s.close()
+    return data.decode().strip()
+
+
+if __name__ == '__main__':
+    try:
+        print(send(' '.join(sys.argv[1:]) if len(sys.argv) > 1 else 'state'))
+    except OSError as e:
+        print(f'not-running ({e})')
+        sys.exit(1)

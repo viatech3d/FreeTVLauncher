@@ -1,0 +1,23 @@
+[Unit]
+Description=FreeTVLauncher kiosk panel
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=@APPDIR@
+Environment=PYTHONUNBUFFERED=1
+# pygame/SDL would otherwise inhibit the screensaver/suspend for as long as
+# the launcher runs ("My SDL application" inhibition in PolicyAgent).
+Environment=SDL_VIDEO_ALLOW_SCREENSAVER=1
+ExecStart="@APPDIR@/scripts/launcher.sh"
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+# The launcher pings systemd from its event loop; if the UI freezes for
+# 60 s, systemd kills it and Restart=on-failure brings it back.
+WatchdogSec=60
+NotifyAccess=main
+
+[Install]
+WantedBy=graphical-session.target

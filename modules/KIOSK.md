@@ -1,0 +1,78 @@
+# Notifications, desktop mode and kiosk lock
+
+## Notifications
+
+| Call | Shows |
+|---|---|
+| `L.toast(text, icon)` | A toast |
+| `L.notify(key, title, text, icon, action, arg, tag)` | A toast, and kept behind the bell |
+| `L.forget_notice(key)` | Removes it: it no longer applies |
+
+- `key`: a new one replaces the old one with the same key.
+- `tag`: what it is about. For notices raised again and again: the same tag is not shown
+  twice, nor again once dismissed.
+- `action`: what OK does, by name, so it works after a restart. Handled in
+  `FreeTVLauncher.run_notice`: `updates`, `install_system`, `restart_computer`, `bios`
+  (`arg`: emulator id), `game` (`arg`: game path).
+
+| Key | When | Action |
+|---|---|---|
+| `updates` | Updates available | `updates` |
+| `updated` | A new version was installed | |
+| `update-apps`, `update-system`, `update-launcher` | An update failed | `updates` |
+| `reboot` | Restart needed | `restart_computer` |
+| `system` | System services need installing | `install_system` |
+| `keylock` | The keyboard cannot be locked | `install_system` |
+| `bios-<emulator>` | A BIOS is missing, or its download failed | `bios` |
+| `game:<path>` | A game did not start | `game` |
+
+Stored in `~/.config/FreeTVLauncher/notifications.json`, 30 at most.
+Code: `modules/notices.py` (store), `modules/atv/notifications.py` (panel).
+
+## Desktop mode
+
+`request_desktop` asks (PIN, confirmation) and `open_desktop` does it: closes apps, games
+and the on-screen keyboard, releases the lock and minimizes every window (KWin script, or
+`wmctrl` on X11). A running update is left alone.
+
+It ends when the launcher gets the focus or receives `show`. Starting the launcher while
+it runs sends `show` and exits. The flag `$XDG_RUNTIME_DIR/freetvlauncher-desktop` keeps
+the mode across a restart of the launcher.
+
+## Kiosk lock
+
+On by default when the kiosk service is installed (`lock_keys` in `launcher_apps.json`).
+Locked means the option is on and desktop mode is off.
+
+While locked, every 2 seconds the launcher (`modules/kiosk.py`):
+
+- touches `$XDG_RUNTIME_DIR/freetvlauncher-keylock`
+- takes the focus back if it lost it with no app open
+- keeps the KWin screen corners off. The previous values are saved in
+  `screen_corners.json` and restored on unlock.
+
+It also ignores close requests from the window manager.
+
+The input service (`system/bin/freetvlauncher-keylock.py`) locks while that file is less
+than 8 seconds old:
+
+1. Creates a virtual copy of each keyboard, mouse included, named
+   `FreeTVLauncher filtered ...`.
+2. Grabs the real one once no key is held.
+3. Repeats every event on the copy, except the blocked shortcuts.
+
+Not touched: gamepads, power buttons, touchscreens and tablets, and the launcher's own
+virtual keyboard. Right Alt still types (AltGr). The grab ends if the service dies.
+
+The service reports `ok` or `no-uinput` in `freetvlauncher-keylock-status`. If the lock
+is on and no `ok` arrives, the `keylock` notification is raised.
+
+The blocked keys are in `blocked()`. Tests: `tests/test_keylock.py`.
+
+### Problems
+
+| Symptom | Do |
+|---|---|
+| Keyboard does nothing | `systemctl --user stop freetvlauncher` |
+| Shortcuts not blocked | `grep filtered /proc/bus/input/devices` should list the keyboards. If not: `./scripts/install.sh --system` |
+| Mouse or key repeat feels different | KDE settings are per device: set them for the `FreeTVLauncher filtered` one |

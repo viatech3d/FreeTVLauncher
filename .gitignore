@@ -1,0 +1,22 @@
+# build / runtime
+__pycache__/
+*.pyc
+venv/
+
+# local video wallpapers and their catalog
+assets/wallpapers_video/*.mp4
+assets/wallpapers_video/*.json
+
+# own app banners
+assets/art/
+
+# release package list
+.release-files
+
+# private notes
+docs/
+
+# games frontend data, kept in the launcher folder
+/roms
+/bios
+/saves

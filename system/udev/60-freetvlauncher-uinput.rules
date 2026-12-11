@@ -1,0 +1,2 @@
+# The games pause menu presses the emulator's save and load keys through a virtual keyboard.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

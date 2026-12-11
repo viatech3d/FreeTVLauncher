@@ -1,0 +1,6 @@
+{
+  "uuid": "cursor-hide@freetvlauncher",
+  "name": "FreeTVLauncher pointer",
+  "description": "Hides the mouse pointer when it is left alone.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"]
+}
