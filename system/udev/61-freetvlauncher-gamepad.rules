@@ -1,0 +1,2 @@
+# PlayStation adapter 0810:0003: no vibration with the generic driver, so it is moved to hid-pl.
+ACTION=="add|bind", SUBSYSTEM=="hid", KERNEL=="0003:0810:0003.*", ENV{DRIVER}=="hid-generic", RUN+="/bin/sh -c 'modprobe hid-pl && cd /sys/bus/hid/drivers && echo 0003 0810 0003 > pantherlord/new_id && echo %k > hid-generic/unbind && echo %k > pantherlord/bind'"

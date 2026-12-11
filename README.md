@@ -73,7 +73,7 @@ Pick how much to install:
 |---|---|---|
 | `./scripts/install.sh` | The app and its menu entry | No |
 | `./scripts/install.sh --kiosk` | Also starts with the session | No |
-| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, system updates | Yes |
+| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, gamepad vibration, system updates | Yes |
 
 For a TV, use `--system`. Without it, start the launcher from the application menu or with
 `./scripts/launcher.sh`.
@@ -245,6 +245,7 @@ sudo systemctl disable --now freetvlauncher-remote-home
 sudo rm /etc/systemd/system/freetvlauncher-*.service
 sudo rm /etc/polkit-1/rules.d/50-freetvlauncher-system-update.rules
 sudo rm /etc/udev/rules.d/60-freetvlauncher-uinput.rules
+sudo rm /etc/udev/rules.d/61-freetvlauncher-gamepad.rules
 sudo rm /etc/modules-load.d/freetvlauncher.conf
 ```
 
@@ -268,8 +269,9 @@ Settings stay in `~/.config/FreeTVLauncher/`.
 - `--system` installs a service that reads the remote and the keyboard. It stores and
   sends nothing.
 - It also installs a polkit rule that lets your user start the system upgrade without a
-  password, and a udev rule that gives the logged in user a virtual keyboard
-  (`/dev/uinput`).
+  password, a udev rule that gives the logged in user a virtual keyboard
+  (`/dev/uinput`), and one that turns on vibration for a PlayStation USB adapter
+  (`0810:0003`).
 
 ## Development
 

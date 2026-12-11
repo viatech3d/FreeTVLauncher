@@ -7,8 +7,8 @@ usage() {
 Usage: ${0} [--kiosk] [--system]
   (none)    app and menu entry
   --kiosk   also start with the session (user service, helper scripts)
-  --system  also remote Home/Menu buttons, keyboard lock, game save states
-            and system updates (sudo)
+  --system  also remote Home/Menu buttons, keyboard lock, game save states,
+            gamepad vibration and system updates (sudo)
 USAGE
 }
 
@@ -162,13 +162,17 @@ if [ "$SYSTEM" -eq 1 ]; then
     render "$SYS/polkit/$rules" "$TMP/$rules"
     uinput=60-freetvlauncher-uinput.rules
     install -m 644 "$SYS/udev/$uinput" "$TMP/$uinput"
+    gamepad=61-freetvlauncher-gamepad.rules
+    install -m 644 "$SYS/udev/$gamepad" "$TMP/$gamepad"
     cat >> "$TMP/root.sh" <<ROOT
 install -m 644 '$TMP/$rules' /etc/polkit-1/rules.d/$rules
 install -m 644 '$TMP/$uinput' /etc/udev/rules.d/$uinput
+install -m 644 '$TMP/$gamepad' /etc/udev/rules.d/$gamepad
 echo uinput > /etc/modules-load.d/freetvlauncher.conf
 modprobe uinput || true
 udevadm control --reload
 udevadm trigger --action=change --sysname-match=uinput
+udevadm trigger --action=add --subsystem-match=hid --sysname-match='0003:0810:0003.*'
 systemctl daemon-reload
 systemctl enable freetvlauncher-remote-home.service
 systemctl restart freetvlauncher-remote-home.service
