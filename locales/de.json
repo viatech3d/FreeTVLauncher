@@ -799,5 +799,6 @@
  "Download from a URL": "Von einer URL laden",
  "BIOS address": "BIOS-Adresse",
  "Not a web address": "Keine Webadresse",
- "A file, a zip or a GitHub folder": "Datei, Zip oder GitHub-Ordner"
+ "A file, a zip or a GitHub folder": "Datei, Zip oder GitHub-Ordner",
+ "Built in": "Eingebaut"
 }

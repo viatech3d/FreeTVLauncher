@@ -33,6 +33,7 @@ ASSETS_DIR = os.path.join(BASE_DIR, 'assets')
 
 from modules.i18n import tr
 from modules import updater
+from modules import builtin_key
 from modules import store
 from modules import app_window
 from modules import running
@@ -184,7 +185,7 @@ class FreeTVLauncher(QMainWindow):
         self._unfocused = 0                # ticks without the focus while locked
         self.session_ending = False
         self.recents = list(self.config_data.get('recents', []))
-        self.steamgriddb_api_key = self.config_data.get('steamgriddb_api_key', '')
+        self.own_steamgriddb_key = self.config_data.get('steamgriddb_api_key', '')
         self.version = VERSION
         self.user_data_dir = USER_DATA_DIR
         self.backup_dir = BACKUP_DIR
@@ -538,7 +539,7 @@ class FreeTVLauncher(QMainWindow):
             clean.append(entry)
         data['apps'] = clean
         data['recents'] = self.recents[:10]
-        data['steamgriddb_api_key'] = self.steamgriddb_api_key
+        data['steamgriddb_api_key'] = self.own_steamgriddb_key
         try:
             data.update(self.background_manager.get_config())
         except Exception:
@@ -749,8 +750,13 @@ class FreeTVLauncher(QMainWindow):
         self.save_config()
         self.home.rebuild()
 
+    @property
+    def steamgriddb_api_key(self):
+        """The user's key, else the one that comes with the launcher."""
+        return self.own_steamgriddb_key or builtin_key.steamgriddb()
+
     def set_api_key(self, key):
-        self.steamgriddb_api_key = key.strip()
+        self.own_steamgriddb_key = key.strip()
         self.covers = CoverSource(self.steamgriddb_api_key, TILES_DIR)
         self.save_config()
 

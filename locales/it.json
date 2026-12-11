@@ -799,5 +799,6 @@
  "Download from a URL": "Scarica da un URL",
  "BIOS address": "Indirizzo del BIOS",
  "Not a web address": "Non è un indirizzo web",
- "A file, a zip or a GitHub folder": "Un file, uno zip o una cartella GitHub"
+ "A file, a zip or a GitHub folder": "Un file, uno zip o una cartella GitHub",
+ "Built in": "Integrata"
 }

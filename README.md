@@ -118,8 +118,9 @@ Apps are shown in rows. The ones open are in the first row: OK returns to them.
 - **Options of an app** (hold OK): favorite, move, edit, close.
 - **Move a row**: press Left on its first item, then OK. Up and Down move it, OK saves.
 - **Rows**: choose them in Settings > Home screen.
-- **Covers**: edit the app and pick a picture, or download one with a free
-  [SteamGridDB](https://www.steamgriddb.com) key.
+- **Covers**: edit the app and pick a picture, or download one from
+  [SteamGridDB](https://www.steamgriddb.com). A key comes with the launcher; use your own in
+  Settings if you prefer.
 
 Search finds your apps:
 
@@ -265,6 +266,7 @@ freetvlauncher-ctl video <youtube id>
 Settings stay in `~/.config/FreeTVLauncher/`.
 
 - The YouTube rows read the session VacuumTube stores locally and send it only to Google.
+- Cover search sends the name of the app to SteamGridDB, with the key that comes with the launcher.
   They use an unofficial API and can be turned off.
 - `--system` installs a service that reads the remote and the keyboard. It stores and
   sends nothing.
