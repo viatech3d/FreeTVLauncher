@@ -208,6 +208,8 @@ class StoreScreen(QWidget):
                         self.L.apps.remove(a)
                     self.L.save_config()
                     self.L.home.rebuild()
+            if ok:
+                self.L.emulators_changed()
             self.L.toast(text.format(name), 'check_circle' if ok else 'info', 5000)
             self._refresh()
         _bg(work, done)

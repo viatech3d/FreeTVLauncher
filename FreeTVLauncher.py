@@ -954,6 +954,12 @@ class FreeTVLauncher(QMainWindow):
         self.gstore.frontend = on
         self._ensure_games_tile()
 
+    def emulators_changed(self):
+        """Something was installed or removed: the games tile and list may change."""
+        self._ensure_games_tile()
+        if self.gstore.frontend:
+            self.glib.refresh(self.games_changed)
+
     def _ensure_games_tile(self):
         """A Retroteca tile on the home screen while the games screen is on."""
         tile = next((a for a in self.apps if a.get('builtin') == 'games'), None)
