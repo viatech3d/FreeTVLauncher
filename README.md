@@ -265,7 +265,7 @@ freetvlauncher-ctl video <youtube id>
 Settings stay in `~/.config/FreeTVLauncher/`.
 
 - The YouTube rows read the session VacuumTube stores locally and send it only to Google.
-- Cover search sends the name of the app to SteamGridDB, with the key that comes with the launcher.
+- Cover search sends the name of the app to SteamGridDB.
   They use an unofficial API and can be turned off.
 - `--system` installs a service that reads the remote and the keyboard. It stores and
   sends nothing.
