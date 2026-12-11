@@ -47,11 +47,20 @@ Locked means the option is on and desktop mode is off.
 While locked, every 2 seconds the launcher (`modules/kiosk.py`):
 
 - touches `$XDG_RUNTIME_DIR/freetvlauncher-keylock`
-- takes the focus back if it lost it with no app open
+- takes the focus back if it lost it with no app open, unless a password is being asked
+  for (`password_prompt()`: polkit, `pkexec`, askpass, pinentry). The same when an app
+  closes
 - keeps the KWin screen corners off. The previous values are saved in
   `screen_corners.json` and restored on unlock.
 
+While a password is asked for, the launcher ignores keyboard, mouse, gamepad and remote
+commands, but `freetvlauncher-ctl desktop` and, without parental control, Ctrl+Alt+Esc.
+
 It also ignores close requests from the window manager.
+
+On KDE, a KWin script (`modules/app_prompts.js`) gives the focus back to a password dialog
+while it is open, if the launcher or a full screen app takes it. The full screen window
+behind is kept above the panels, so they cannot be clicked.
 
 The input service (`system/bin/freetvlauncher-keylock.py`) locks while that file is less
 than 8 seconds old:

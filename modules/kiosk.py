@@ -5,7 +5,8 @@ The keyboard shortcuts are filtered by the input service, which does it only
 while the file written here stays fresh: a launcher that closes or hangs gives
 the keyboard back. Desktop mode stops writing it. While locked, the window
 cannot be closed, it takes the focus back when nothing else is open and, on
-KDE, the screen corners do nothing.
+KDE, the screen corners do nothing. While a password is asked for, the launcher
+does not cover the dialog and answers to nothing.
 """
 import json
 import os
@@ -18,6 +19,12 @@ from modules.atv.services import runtime_dir
 
 ASK_MS = 2000
 STATUS_SECONDS = 30
+# processes that only live while a password is being asked for: one that stayed
+# afterwards would leave the launcher deaf. Names as the kernel keeps them, 15
+# characters at most
+PROMPTS = {'pkexec', 'polkit-agent-he', 'ksshaskpass', 'ssh-askpass'}
+PROMPT_AGE = 0.25               # seconds an answer is good for, with events pouring in
+_asked = (-1.0, False)
 # (group, key, value that turns it off) of kwinrc
 CORNERS = [('Effect-overview', 'BorderActivate', '9'),
            ('Effect-windowview', 'BorderActivate', '9'),
@@ -46,6 +53,27 @@ def ask(on):
             request_file().unlink(missing_ok=True)
     except OSError as e:
         print(f"keyboard lock: {e}")
+
+
+def password_prompt(proc='/proc'):
+    """Whether the system is asking for a password right now."""
+    for comm in Path(proc).glob('[0-9]*/comm'):
+        try:
+            name = comm.read_text().strip()
+        except OSError:                             # it just ended
+            continue
+        if name in PROMPTS or name.startswith('pinentry'):
+            return True
+    return False
+
+
+def asking():
+    """password_prompt(), cheap enough to ask on every key and mouse move."""
+    global _asked
+    now = time.monotonic()
+    if now - _asked[0] > PROMPT_AGE:
+        _asked = (now, password_prompt())
+    return _asked[1]
 
 
 def available():

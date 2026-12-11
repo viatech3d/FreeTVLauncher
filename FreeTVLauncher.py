@@ -82,6 +82,10 @@ from modules.atv import games_settings
 from modules.atv import notifications, system_settings
 from modules.atv.games_workers import MainCall, CoverWorker as GameCoverWorker, BiosWorker
 
+# what the launcher ignores while a password is asked for
+INPUT_EVENTS = (QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove,
+                QEvent.Type.Wheel, QEvent.Type.TouchBegin)
 VOLUME_KEYS = {Qt.Key.Key_VolumeUp: 5, Qt.Key.Key_VolumeDown: -5, Qt.Key.Key_VolumeMute: 0}
 
 _xdg_config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
@@ -571,6 +575,10 @@ class FreeTVLauncher(QMainWindow):
     # ================================================================== ambient / cursor
     def eventFilter(self, obj, ev):
         t = ev.type()
+        # a password dialog is open: nothing else answers, not even to a click outside it
+        if t in INPUT_EVENTS and not self.desktop_open and kiosk.asking():
+            self.note_activity()
+            return True
         if t in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
             if self.home.ambient and self.isActiveWindow():
                 self.wake_from_ambient()
@@ -1279,7 +1287,8 @@ class FreeTVLauncher(QMainWindow):
         if on_screen:
             if game:
                 self._show_games_again()
-            self._restore_launcher()
+            # an app may leave to let its installer ask for the password
+            self._restore_launcher(in_front=not kiosk.password_prompt())
         if failed:
             self._game_did_not_start(app)
 
@@ -1326,11 +1335,12 @@ class FreeTVLauncher(QMainWindow):
         self.home.rebuild()
         self._write_state()
 
-    def _restore_launcher(self):
+    def _restore_launcher(self, in_front=True):
         self._splash_timeout.stop()
         self.splash.stop()
         self.splash_overlay.fade_out()
-        window.bring_back(self)
+        if in_front:
+            window.bring_back(self)
         self.home.rebuild()
         self.background_manager.resume_from_app_focus()
         self.media.active = True
@@ -1338,7 +1348,8 @@ class FreeTVLauncher(QMainWindow):
         self.enable_inputs()
         self.note_activity()
         self._write_state()
-        QTimer.singleShot(100, self._refocus_home)
+        if in_front:
+            QTimer.singleShot(100, self._refocus_home)
 
     def _bring_front(self):
         """Show the launcher while the apps keep running (Home)."""
@@ -1392,6 +1403,7 @@ class FreeTVLauncher(QMainWindow):
         self.check_key_lock()
 
     def start_kiosk(self):
+        app_window.guard_prompts(True)
         self._kiosk_timer = QTimer(self)
         self._kiosk_timer.timeout.connect(self.sync_kiosk)
         self._kiosk_timer.start(kiosk.ASK_MS)
@@ -1404,7 +1416,8 @@ class FreeTVLauncher(QMainWindow):
         self.screen_corners.set(locked)
         # something else took the screen with no app open: take it back
         lost = (locked and not self.running and self.inputs_enabled and not self.isActiveWindow()
-                and not (SelfUpdate.installing or self.splash.active or QApplication.activeModalWidget()))
+                and not (SelfUpdate.installing or self.splash.active or QApplication.activeModalWidget())
+                and not kiosk.password_prompt())
         self._unfocused = self._unfocused + 1 if lost else 0
         if self._unfocused >= 2:
             self._unfocused = 0
@@ -1556,6 +1569,9 @@ class FreeTVLauncher(QMainWindow):
 
     def on_control_command(self, cmd):
         print(f"[ctl] {cmd}")
+        # Home and the like wait for the password dialog; the ways to the desktop do not
+        if cmd not in ('desktop', 'desktop-ask') and not self.desktop_open and kiosk.password_prompt():
+            return
         if cmd == 'show':                       # Home over an app: launcher on top, apps keep running
             if self.desktop_open:
                 self.close_desktop()
@@ -1864,6 +1880,7 @@ class FreeTVLauncher(QMainWindow):
             self._kiosk_timer.stop()
             kiosk.ask(False)
             self.screen_corners.set(False)
+            app_window.guard_prompts(False)
         for clock in getattr(self, 'game_clock', {}).values():
             clock.save()
         self._thaw(*list(self.frozen))

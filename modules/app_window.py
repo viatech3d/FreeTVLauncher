@@ -13,6 +13,8 @@ from pathlib import Path
 SCRIPT = Path(__file__).with_suffix('.js')
 NAME = 'freetvlauncher-apps'
 RAISE_NAME = 'freetvlauncher-raise'
+PROMPTS_SCRIPT = SCRIPT.with_name('app_prompts.js')
+PROMPTS_NAME = 'freetvlauncher-prompts'
 # activates the topmost window of one app
 RAISE_JS = """
 const pids = new Set(%s), names = new Set(%s);
@@ -93,6 +95,14 @@ def stop():
         for name in _state().read_text().split():
             _effect('loadEffect', name)
         _state().unlink(missing_ok=True)
+
+
+def guard_prompts(on):
+    """Keep password dialogs in front of the launcher, while it runs."""
+    if on:
+        _run_script(PROMPTS_SCRIPT, PROMPTS_NAME)
+    else:
+        _script('unloadScript', 's', PROMPTS_NAME)
 
 
 def raise_app(pids, names):

@@ -35,6 +35,34 @@ class KioskTest(unittest.TestCase):
         self.assertFalse(kiosk.available())
 
 
+class PasswordPromptTest(unittest.TestCase):
+    def running(self, *names):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for pid, name in enumerate(names, 100):
+            folder = Path(tmp.name) / str(pid)
+            folder.mkdir()
+            (folder / 'comm').write_text(name + '\n')
+        return kiosk.password_prompt(tmp.name)
+
+    def test_asked_for(self):
+        for name in ('pkexec', 'polkit-agent-he', 'ksshaskpass', 'pinentry-qt'):
+            self.assertTrue(self.running('bash', name), name)
+
+    def test_what_is_always_running_does_not_count(self):
+        self.assertFalse(self.running('polkitd', 'polkit-kde-auth', 'kdesud', 'bash'))
+        self.assertFalse(self.running())
+
+
+class AskingTest(unittest.TestCase):
+    def test_the_answer_is_kept_for_a_moment(self):
+        with mock.patch.object(kiosk, '_asked', (-1.0, False)), \
+                mock.patch.object(kiosk, 'password_prompt', side_effect=[True, False]) as look, \
+                mock.patch.object(kiosk.time, 'monotonic', side_effect=[10.0, 10.1, 11.0]):
+            self.assertEqual([kiosk.asking() for _ in range(3)], [True, True, False])
+            self.assertEqual(look.call_count, 2)
+
+
 class CornersTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
