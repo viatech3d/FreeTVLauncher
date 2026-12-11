@@ -150,7 +150,10 @@ class GamesScreen(QWidget):
             self._filter()
         elif key in (PREV_LETTER, NEXT_LETTER):
             self._jump(1 if key == NEXT_LETTER else -1)
-        elif self.zone == 'tabs':
+        elif key in BACK_KEYS:                          # from anywhere, back to the launcher
+            self.close()
+        elif self.zone == 'tabs' and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up,
+                                             Qt.Key.Key_Down, *OK_KEYS):
             i = tab_ids.index(self.tab)
             if key == Qt.Key.Key_Left and i > 0:
                 self.tab = tab_ids[i - 1]
@@ -188,11 +191,6 @@ class GamesScreen(QWidget):
             self.set_games(self.games)
         elif key == Qt.Key.Key_S and not ev.isAutoRepeat():
             self.settings.emit()
-        elif key in BACK_KEYS:
-            if self.zone == 'tabs' and self.shown:
-                self.zone = 'grid'
-            else:
-                self.close()
         self.update()
 
     def _jump(self, step):
