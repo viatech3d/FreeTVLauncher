@@ -13,7 +13,11 @@ Environment=PYTHONUNBUFFERED=1
 # pygame/SDL would otherwise inhibit the screensaver/suspend for as long as
 # the launcher runs ("My SDL application" inhibition in PolicyAgent).
 Environment=SDL_VIDEO_ALLOW_SCREENSAVER=1
+# The desktop's panels are only seen in desktop mode: hidden from the start, and
+# given back when the launcher ends, however it ends.
+ExecStartPre=-"@APPDIR@/venv/bin/python3" -m modules.app_window hide-panels
 ExecStart="@APPDIR@/scripts/launcher.sh"
+ExecStopPost=-"@APPDIR@/venv/bin/python3" -m modules.app_window show-panels
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=10

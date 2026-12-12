@@ -8,6 +8,10 @@ from modules.games.emulators import EMULATORS
 
 PICTURE_SLACK_S = 30            # a screenshot further than this from its state is of another one
 SHOT_WAIT_S = 8
+SAVE_TRIES = 5                  # PlayStation emulators refuse while the game writes its memory card
+SAVE_WAIT_S = 3                 # for an emulator to begin writing the state
+WRITE_WAIT_S = 20               # and to finish it, with the disk busy
+KEY_GAP_S = 0.25
 
 
 def saved(home, game):
@@ -55,12 +59,63 @@ def picture(home, game, slot, file):
     return None
 
 
+def _stamp(home, game, slot):
+    try:
+        file = EMULATORS[game['emu']].state_file(home, game, slot)
+        if file:
+            st = file.stat()
+            return file, st.st_mtime_ns, st.st_size
+    except OSError:
+        pass
+    return None
+
+
+def _written(home, game, slot, before):
+    """Wait for a state other than `before`, whole. Whether it came."""
+    emu = EMULATORS[game['emu']]
+    end, last = time.monotonic() + SAVE_WAIT_S, None
+    while time.monotonic() < end:
+        now = _stamp(home, game, slot)
+        if now and now != before:
+            if last is None:
+                end = time.monotonic() + WRITE_WAIT_S
+            if now == last and now[2] and emu.state_whole(now[0]):
+                return True
+            last = now
+        time.sleep(KEY_GAP_S)
+    return False
+
+
+def save(home, game, slot, script, press, stop):
+    """Save a state, making sure of it: the emulator may refuse, and the file takes a while.
+    script(again): the keys to press, the first time and after it. `stop`, an event, is set when
+    the user wants something else: the save ends, with its picture, but is not tried again.
+    Whether the state is there, None when there is no telling. Its picture is taken too."""
+    emu = EMULATORS[game['emu']]
+    blind = emu.needs_code and not game.get('id')
+    before = _stamp(home, game, slot)
+    for attempt in range(SAVE_TRIES):
+        if attempt and stop.is_set():
+            break
+        for keys in script(attempt > 0):
+            press(*keys)
+            time.sleep(KEY_GAP_S)
+        if blind:
+            return None
+        if _written(home, game, slot, before):
+            for _ in range(2):
+                if take_picture(home, game, slot, press, SHOT_WAIT_S / 2) or stop.is_set():
+                    break
+            return True
+    return False
+
+
 def take_picture(home, game, slot, press, wait=SHOT_WAIT_S):
     """Right after saving a state: have the emulator take a screenshot and keep it for the
-    slot. `press` sends a key. Nothing to do when the states carry their own picture."""
+    slot. `press` sends a key. Whether there is one: some states carry their own picture."""
     emu = EMULATORS[game['emu']]
     if emu.shot_key is None:
-        return False
+        return True
     folder, target = emu.shots_dir(home), picture_file(home, game, slot)
     try:
         target.unlink(missing_ok=True)                  # never the picture of the state before
@@ -68,7 +123,7 @@ def take_picture(home, game, slot, press, wait=SHOT_WAIT_S):
         press(emu.shot_key)
         end, size = time.monotonic() + wait, -1
         while time.monotonic() < end:
-            time.sleep(0.25)
+            time.sleep(KEY_GAP_S)
             new = sorted(set(folder.rglob('*.png')) - before)
             if not new:
                 continue

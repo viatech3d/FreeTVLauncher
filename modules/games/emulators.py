@@ -6,11 +6,13 @@ A new emulator is one more entry in EMULATORS.
 """
 import ctypes
 import ctypes.util
+import gzip
 import hashlib
 import os
 import shlex
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 from modules.i18n import tr
@@ -85,6 +87,8 @@ class Emulator:
     needs_mappings = False          # True to give it the launcher's names and layout of the pads
     unbound = ''                    # the value of a hotkey with no key
     boot_error = None               # a pattern in its output: the game did not start
+    needs_code = False              # its save states can only be found by the code of the game
+    boot_code = None                # a pattern in its output: the code it names the save states after
     boot_steps = None               # (output when it starts loading, when it has, seconds between)
     shot_key = None                 # key code of its screenshot, when its states carry no picture
 
@@ -151,6 +155,10 @@ class Emulator:
     def state_file(self, home, game, slot):
         """The save state of the game in a slot, or None when the slot is empty."""
         return None
+
+    def state_whole(self, file):
+        """Whether a save state just written has its end too."""
+        return True
 
     def resume_args(self, state):
         """Command line arguments that start the game on `state`, a (slot, file), or fresh with None."""
@@ -223,6 +231,7 @@ class Dolphin(Emulator):
     players = 4
     needs_mappings = True           # finds each pad by name: its SDL must use ours
     shot_key = 104                  # Page Up
+    needs_code = True
 
     def shots_dir(self, home):
         return paths.saves_dir(home, self) / 'ScreenShots'
@@ -491,11 +500,13 @@ class Pcsx2(_Sony):
     ini = 'inis/PCSX2.ini'
     bios_dir = 'bios'
     pad_type = 'DualShock2'
+    needs_code = True
     accepts = ('ps2',)
     folder_hints = ('ps2', 'playstation 2', 'playstation2', 'sony')
     always = {('AutoUpdater', 'CheckAtStartup'): False, ('UI', 'SetupWizardIncomplete'): False, ('UI', 'StartFullscreen'): True,
               ('UI', 'ConfirmShutdown'): False, ('Folders', 'Bios'): 'bios',
               ('Logging', 'EnableSystemConsole'): True}      # we read it to know a game started
+    boot_code = r'Serial: ([A-Z]{4}-\d{5})\s'
     boot_error = r'Failed to open CHD|ReportErrorAsync: [^\n]*(CDVD|ELF)'
 
     def __init__(self):
@@ -533,6 +544,9 @@ class Pcsx2(_Sony):
         with zipfile.ZipFile(file) as z:                        # a zip with the picture stored as it is
             info = z.getinfo('Screenshot.png')
             return z.read(info) if info.file_size < PICTURE_LIMIT else None
+
+    def state_whole(self, file):
+        return zipfile.is_zipfile(file)                         # its index comes last
 
     def state_file(self, home, game, slot):
         if not game.get('id'):
@@ -577,6 +591,7 @@ class DuckStation(_Sony):
               ('Main', 'StartFullscreenUI'): False,
               # we read its output to know a game started
               ('Logging', 'LogToConsole'): True, ('Logging', 'LogLevel'): 'Info'}
+    boot_code = r'System: Game: [^\n]* \| ([A-Z]{4}-\d{5}) \|'
     # a disc it cannot read leaves a box on screen and not a word in the output
     boot_steps = (r'Loading CD image', r'Console Region:', 12)
 
@@ -618,9 +633,21 @@ class DuckStation(_Sony):
         return self.data_dir(False)             # native: its settings live with its data
 
     def state_file(self, home, game, slot):
-        if not game.get('id'):
-            return None
-        return _existing(paths.saves_dir(home, self) / 'states' / f"{game['id']}_{slot}.sav")
+        folder = paths.saves_dir(home, self) / 'states'
+        if game.get('id'):
+            return _existing(folder / f"{game['id']}_{slot}.sav")
+        # a disc whose code we cannot read: each state says which file it was playing
+        return next((f for f in folder.glob(f'*_{slot}.sav') if self._played(f) == str(game['path'])), None)
+
+    @staticmethod
+    def _played(file):
+        with open(file, 'rb') as f:
+            head = f.read(176)
+            if head[:4] != b'DUCC' or len(head) < 176:
+                return None
+            length, offset = struct.unpack_from('<II', head, 168)
+            f.seek(offset)
+            return f.read(length).decode('utf-8', 'replace') if length < 4096 else None
 
     def state_picture(self, file):
         with open(file, 'rb') as f:
@@ -745,6 +772,18 @@ class RMG(Emulator):
             return None
         found = list((paths.saves_dir(home, self) / 'saves').glob(f'*-{code}.st{slot}'))
         return max(found, key=lambda f: f.stat().st_mtime) if found else None
+
+    def state_whole(self, file):
+        with open(file, 'rb') as f:
+            if f.read(2) != b'\x1f\x8b':
+                return True
+        try:
+            with gzip.open(file) as f:
+                while f.read(1 << 20):
+                    pass
+            return True
+        except (EOFError, zlib.error):
+            return False
 
     def resume_args(self, state):
         return ['--load-state-slot', str(state[0])] if state else []

@@ -81,6 +81,7 @@ Attributes:
 | `settings` | `Setting` list shown to the user: video, resolution, language and so on |
 | `needs_bios` | Also set `is_bios` and `ini_values` |
 | `boot_error`, `boot_steps` | How its output tells a game did not start (see 4) |
+| `needs_code`, `boot_code` | Its states are named after the code of the game, and how its output tells that code |
 | `own_menu` | It opens a menu with Select or Guide: those buttons are hidden from it |
 | `needs_mappings` | It needs the launcher's names or layout of the pads |
 | `reserved_keys`, `hotkey_section`, `key_value`, `unbound` | Keys of its own that would clash with save and load |
@@ -98,6 +99,7 @@ Methods:
 | `hotkeys()`, `state_script(kind, slot, current)` | Save and load keys for 8 slots |
 | `slot_args(slot)` | Command line to start on a slot |
 | `state_file(home, game, slot)` | The file of a save state, or None |
+| `state_whole(file)` | Whether a state just written has its end, if the file can tell |
 | `resume_args(state)` | Command line to boot on a state `(slot, file)`; with None, to boot fresh |
 | `state_picture(file)` | The picture inside a state: PNG bytes or `(width, height, RGBA)` |
 | `shots_dir(home)` | Where its screenshots are written, with `shot_key` |
@@ -128,6 +130,13 @@ Every slot needs a picture. If the state file has one, read it in
 `state_picture`. If not, set `shot_key`, bind the emulator's screenshot to that
 key and turn off its on-screen messages. The launcher presses it after saving
 and keeps the file in `saves/<id>/thumbs/`.
+
+`states.save` waits for the file of the state, whole, and presses again if it does not
+come: PlayStation emulators refuse while the game writes its memory card. Meanwhile the
+pause menu waits and the game is neither frozen nor closed. If it fails, the menu says so.
+
+The code of a game comes from its emulator's output and is kept in `games_stats.json`;
+`identify.sniff` reads it from the disc, but not from every kind of file (`.chd`, `.ecm`).
 
 ### 4. Broken games
 

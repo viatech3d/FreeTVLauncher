@@ -767,6 +767,7 @@
  "Start over": "Recommencer",
  "Empty slot": "Emplacement vide",
  "No picture": "Pas d’image",
+ "The state could not be saved": "L’état n’a pas pu être enregistré",
  "{0} is open": "{0} est ouvert",
  "Unsaved progress will be lost": "La progression non sauvegardée sera perdue",
  "Return to it": "Y retourner",

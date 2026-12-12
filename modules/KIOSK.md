@@ -58,6 +58,12 @@ commands, but `freetvlauncher-ctl desktop` and, without parental control, Ctrl+A
 
 It also ignores close requests from the window manager.
 
+The panels of the desktop (taskbar) are only seen in desktop mode. On KDE, a KWin script
+(`modules/app_panels.js`) keeps them transparent and below the windows: KWin would put them
+over a game that loses the focus to the pause menu. It is loaded by the service before the
+launcher starts, undone in desktop mode and, whatever way the launcher ends, by
+`ExecStopPost`. With the lock off, they are hidden only while an app is in front.
+
 On KDE, a KWin script (`modules/app_prompts.js`) gives the focus back to a password dialog
 while it is open, if the launcher or a full screen app takes it. The full screen window
 behind is kept above the panels, so they cannot be clicked.

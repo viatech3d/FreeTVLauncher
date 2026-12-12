@@ -107,6 +107,8 @@ SPLASH_TIMEOUT_MS = 40000
 SETTLE_MS = 1500            # for the app to draw once its window is up
 FOCUS_GRACE_TICKS = 8       # x 500 ms: a loading window may close before the next one
 DESKTOP_GRACE_S = 2          # before the focus can end desktop mode
+FOCUS_S = 0.6               # for a game to have the focus back, before pressing its keys
+SAVE_END_S = 6              # what a game may take to finish writing a state before it is closed
 SUSPEND_MS = 700            # for a player to pause before it is frozen
 CLOSE_APPS_MS = 3000        # for open apps to save before the computer goes off
 
@@ -171,6 +173,8 @@ class KeyRemapFilter(QObject):
 
 
 class FreeTVLauncher(QMainWindow):
+    state_failed = pyqtSignal(int)          # the game, by its pid, whose state was not saved
+
     def __init__(self):
         super().__init__()
         theme.load_fonts()
@@ -182,6 +186,7 @@ class FreeTVLauncher(QMainWindow):
         self._move_desktop_tile()
         self.desktop_open = False
         self.screen_corners = kiosk.ScreenCorners(USER_DATA_DIR)
+        self._panels_hidden = None      # not known: the launcher before this one may have left them hidden
         self._unfocused = 0                # ticks without the focus while locked
         self.session_ending = False
         self.recents = list(self.config_data.get('recents', []))
@@ -195,6 +200,7 @@ class FreeTVLauncher(QMainWindow):
         self.inputs_enabled = True
         self.running = {}                  # pid (session id) -> app, every open one
         self.front = None                  # pid of the app on screen or last used
+        self._key_thread, self._save_stop = None, threading.Event()     # saving or loading a state
         self.frozen = {}                   # pid -> processes stopped in the background
         self._thaw_leftovers()
         self.adopted = set()               # opened before a restart of the launcher
@@ -341,6 +347,7 @@ class FreeTVLauncher(QMainWindow):
         self.game_menu = GameMenu(self.s)
         self.game_menu.picked.connect(self._game_action)
         self.game_menu.slot_changed.connect(self._game_slot)
+        self.state_failed.connect(self._state_not_saved)
 
         self.panel = SidePanel(self, self.s, self.sound_manager)
         self.panel.closed.connect(self._on_panel_closed)
@@ -823,6 +830,10 @@ class FreeTVLauncher(QMainWindow):
     def _freeze_apps(self):
         if self.desktop_open:
             return
+        if self._saving():
+            self._save_stop.set()
+            QTimer.singleShot(100, self._freeze_apps)
+            return
         for pid, app in self.running.items():
             on_screen = pid == self.front and not self.inputs_enabled
             if pid not in self.frozen and not on_screen:
@@ -1017,6 +1028,8 @@ class FreeTVLauncher(QMainWindow):
         if other and not game.get('replace'):
             self.games.prompt.open_running(game, other['name'], other['game']['path'])
             return
+        cover = self.gcovers.local(game)
+        game = self._state_game(game)
         if state == 'ask':
             state = game_states.latest(self.gstore.home, game)
             if state:
@@ -1025,7 +1038,7 @@ class FreeTVLauncher(QMainWindow):
         try:
             if state:
                 self.gstore.set_slot(game['path'], state[0])
-            entry = game_launch.entry(game, self.gstore, self.gcovers.local(game), state and state[:2])
+            entry = game_launch.entry(game, self.gstore, cover, state and state[:2])
         except game_launch.LaunchError as e:
             emu = GAME_EMULATORS[game['emu']]
             if e.text == '{0} BIOS missing':             # kept behind the bell, which leads to adding it
@@ -1057,6 +1070,10 @@ class FreeTVLauncher(QMainWindow):
         app = self.running.get(self.front)
         if self.inputs_enabled or self.splash.active or not app or not app.get('game'):
             return False
+        if self._saving():              # frozen now it would leave the state half written
+            self._save_stop.set()
+            QTimer.singleShot(100, self.open_game_menu)
+            return True
         if not self.game_menu.isVisible():
             emu = game_match.emulator_of(app)
             path = app['game']['path']
@@ -1076,6 +1093,9 @@ class FreeTVLauncher(QMainWindow):
         if action in ('save', 'load') and not self.game_menu.states:
             self.game_menu.say(tr('Needs access to the keyboard device'))
             return
+        if action == 'load' and app and not self._can_load(app):
+            self.game_menu.say(tr('Empty slot'))
+            return
         self.game_menu.hide()
         if not app:
             return
@@ -1087,36 +1107,68 @@ class FreeTVLauncher(QMainWindow):
         if action in ('save', 'load'):         # once the game has the focus again
             emu = game_match.emulator_of(app)
             slot = self.gstore.slot(app['game']['path'])
-            script = emu.state_script(action, slot, app['game'].get('slot') or slot)
+            current = app['game'].get('slot') or slot
             app['game']['slot'] = slot
             self._write_open()
-            after = None
-            if action == 'save':
-                game = self._state_game(app)
-                after = lambda: game_states.take_picture(self.gstore.home, game, slot, keysend.send)
-            threading.Thread(target=self._press, args=(script, after), daemon=True).start()
+            def script(again=False):
+                return emu.state_script(action, slot, slot if again else current)
+            self._save_stop = threading.Event()
+            self._key_thread = threading.Thread(target=self._save_state if action == 'save' else self._load_state,
+                                                args=(pid, self._state_game(app['game']), slot, script, self._save_stop),
+                                                daemon=True)
+            self._key_thread.start()
 
     @staticmethod
-    def _press(script, after=None):
-        time.sleep(0.6)
-        for keys in script:
+    def _load_state(pid, game, slot, script, stop):
+        time.sleep(FOCUS_S)
+        for keys in script():
             keysend.send(*keys)
-            time.sleep(0.25)
-        if after:
-            time.sleep(0.75)                # for the state to be written
-            after()
+            time.sleep(game_states.KEY_GAP_S)
 
-    @staticmethod
-    def _state_game(app):
-        """What the save states of a running game are found by."""
-        game = dict(app['game'])
-        if 'id' not in game:                # started by an earlier version
-            game['id'] = identify.sniff(game['path']).get('id', '')
-        return game
+    def _save_state(self, pid, game, slot, script, stop):
+        time.sleep(FOCUS_S)
+        try:
+            done = game_states.save(self.gstore.home, game, slot, script, keysend.send, stop)
+        except Exception as e:
+            print(f'[games] save state: {e}')
+            done = False
+        if done is False:
+            print(f'[games] state not saved: slot {slot} of {game["path"]}')
+            self.state_failed.emit(pid)
+
+    def _saving(self):
+        """A state is being saved, or loaded: the game must keep running and in front."""
+        return self._key_thread is not None and self._key_thread.is_alive()
+
+    def _finish_saving(self):
+        """Before a game is closed: let it end what it is writing."""
+        if self._saving():
+            self._save_stop.set()
+            self._key_thread.join(SAVE_END_S)
+
+    def _state_not_saved(self, pid):
+        """Tell it over the game, where the user is."""
+        if pid == self.front and pid in self.running and not self.inputs_enabled:
+            self._key_thread = None             # it has ended: it was its last word
+            if self.open_game_menu():
+                self.game_menu.say(tr('The state could not be saved'))
+
+    def _can_load(self, app):
+        game = self._state_game(app['game'])
+        blind = GAME_EMULATORS[game['emu']].needs_code and not game['id']
+        return blind or self.gstore.slot(game['path']) in game_states.saved(self.gstore.home, game)
+
+    def _state_game(self, game):
+        """The game with the code its save states are named after: the one its emulator told,
+        else the one read from the disc, which not every kind of file gives."""
+        code = self.gstore.code(game['path']) or game.get('id')
+        if code is None:                    # started by an earlier version
+            code = identify.sniff(game['path']).get('id', '')
+        return dict(game, id=code)
 
     def _slot_state(self, app, slot):
         """(time, picture) of the state of a running game in a slot, or None when it is empty."""
-        game = self._state_game(app)
+        game = self._state_game(app['game'])
         found = game_states.saved(self.gstore.home, game).get(slot)
         if not found:
             return None
@@ -1247,7 +1299,10 @@ class FreeTVLauncher(QMainWindow):
             if app.get('game'):
                 self._tick_clock(pid, app)
             watch = self.game_watch.get(pid)
-            if watch and watch.failed():
+            failed = watch and watch.failed()
+            if watch and watch.code:
+                self.gstore.set_code(app['game']['path'], watch.code)
+            if failed:
                 self.game_clock.pop(pid, None)          # that was not playing
                 self.close_app(app, silent=True)
                 self._game_did_not_start(app)
@@ -1407,6 +1462,7 @@ class FreeTVLauncher(QMainWindow):
         locked = self.kiosk_locked
         kiosk.ask(locked)
         self.screen_corners.set(locked)
+        self.sync_panels()
         # something else took the screen with no app open: take it back
         lost = (locked and not self.running and self.inputs_enabled and not self.isActiveWindow()
                 and not (SelfUpdate.installing or self.splash.active or QApplication.activeModalWidget())
@@ -1415,6 +1471,14 @@ class FreeTVLauncher(QMainWindow):
         if self._unfocused >= 2:
             self._unfocused = 0
             window.bring_back(self)
+
+    def sync_panels(self):
+        """The desktop's panels are only for desktop mode. Without the lock the user may
+        switch to other windows, so there they are hidden just while an app is in front."""
+        hidden = not self.desktop_open and (self.lock_keys or not self.inputs_enabled)
+        if hidden != self._panels_hidden:
+            self._panels_hidden = hidden
+            app_window.hide_panels(hidden)
 
     def check_key_lock(self):
         """The input service may need installing, or updating."""
@@ -1507,6 +1571,8 @@ class FreeTVLauncher(QMainWindow):
             return
         app = self.running[pid]
         on_screen = pid == self.front and not self.inputs_enabled and not self.desktop_open
+        if app.get('game'):
+            self._finish_saving()
         self._thaw(pid)                 # a frozen app cannot close itself
         try:
             if app.get('game'):         # a game gets no last frames: its window would flash white
@@ -1826,7 +1892,7 @@ class FreeTVLauncher(QMainWindow):
 
     def restart_launcher(self):
         self.save_config()
-        self.cleanup()
+        self.cleanup(restarting=True)
         tell_systemd('WATCHDOG_USEC=900000000')     # the same service starts again: 15 min, as its first start
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
@@ -1869,12 +1935,14 @@ class FreeTVLauncher(QMainWindow):
         if not (self.panel.is_open or self.search.isVisible() or self.store.isVisible() or self.games.isVisible()):
             self.home.keyReleaseEvent(ev)
 
-    def cleanup(self):
+    def cleanup(self, restarting=False):
         if getattr(self, '_kiosk_timer', None):
             self._kiosk_timer.stop()
             kiosk.ask(False)
             self.screen_corners.set(False)
             app_window.guard_prompts(False)
+            if not restarting:
+                app_window.hide_panels(False)
         for clock in getattr(self, 'game_clock', {}).values():
             clock.save()
         self._thaw(*list(self.frozen))

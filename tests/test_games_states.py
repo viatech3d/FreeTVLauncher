@@ -1,12 +1,16 @@
+import gzip
 import hashlib
 import os
 import struct
 import tempfile
+import threading
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
+from unittest import mock
 
-from modules.games import identify, paths, states
+from modules.games import health, identify, paths, states
 from modules.games.emulators import EMULATORS, _unzstd, n64_checksum
 
 # a cartridge in its original order, and the two ways files shuffle it
@@ -158,6 +162,145 @@ class PictureTest(unittest.TestCase):
         for emu_id, emu in EMULATORS.items():
             inside = type(emu).state_picture is not type(emu).__mro__[-2].state_picture
             self.assertTrue(inside or (emu.shot_key and emu.shots_dir(self.home)), emu_id)
+
+
+class SaveTest(unittest.TestCase):
+    """states.save: what it does with emulators that refuse, take their time or say nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.stop = threading.Event()
+        self.pressed = []
+        for name, value in (('KEY_GAP_S', 0.01), ('SAVE_WAIT_S', 0.1), ('WRITE_WAIT_S', 1), ('SHOT_WAIT_S', 0.2)):
+            patch = mock.patch.object(states, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def save(self, emu_id, react, code='SLES-00001'):
+        emu = EMULATORS[emu_id]
+        game = {'emu': emu_id, 'id': code, 'path': 'game.chd'}
+
+        def press(key):
+            self.pressed.append(key)
+            react(len(self.pressed))
+        return states.save(self.home, game, 1, lambda again: [(1,)], press, self.stop), game
+
+    def file(self, emu_id, name):
+        file = paths.saves_dir(self.home, EMULATORS[emu_id]) / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        return file
+
+    def test_again_when_the_emulator_refuses(self):
+        file = self.file('duckstation', 'states/SLES-00001_1.sav')
+        done, _ = self.save('duckstation', lambda n: n == 3 and file.write_bytes(b'state'))
+        self.assertTrue(done)
+        self.assertEqual(len(self.pressed), 3)
+
+    def test_the_state_of_before_does_not_count(self):
+        self.file('duckstation', 'states/SLES-00001_1.sav').write_bytes(b'old')
+        done, _ = self.save('duckstation', lambda n: None)
+        self.assertIs(done, False)
+        self.assertEqual(len(self.pressed), states.SAVE_TRIES)
+
+    def test_waits_for_a_whole_file(self):
+        file = self.file('pcsx2', 'states/SLES-00001 (AAAAAAAA).01.p2s')
+
+        def finish():
+            with zipfile.ZipFile(file, 'w') as z:
+                z.writestr('Screenshot.png', PNG)
+
+        def react(n):
+            file.write_bytes(b'PK half of it')
+            threading.Timer(0.3, finish).start()
+        done, _ = self.save('pcsx2', react)
+        self.assertTrue(done)
+        self.assertTrue(zipfile.is_zipfile(file))
+        self.assertEqual(len(self.pressed), 1)
+
+    def test_picture_asked_for_again(self):
+        state, shot = self.file('dolphin', 'StateSaves/SLES-00001.s01'), self.file('dolphin', 'ScreenShots/a.png')
+
+        def react(n):
+            if n == 1:
+                state.write_bytes(b'state')
+            elif n == 3:
+                shot.write_bytes(PNG)
+        done, game = self.save('dolphin', react)
+        self.assertTrue(done)
+        self.assertEqual(states.picture(self.home, game, 1, state), PNG)
+
+    def test_told_to_stop(self):
+        """The menu is wanted again: this save is completed, but not repeated."""
+        self.stop.set()
+        self.assertIs(self.save('duckstation', lambda n: None)[0], False)
+        self.assertEqual(len(self.pressed), 1)
+        state, shot = self.file('dolphin', 'StateSaves/SLES-00001.s01'), self.file('dolphin', 'ScreenShots/a.png')
+        self.pressed.clear()
+        done, game = self.save('dolphin', lambda n: (state if n == 1 else shot).write_bytes(PNG))
+        self.assertTrue(done)
+        self.assertEqual(states.picture(self.home, game, 1, state), PNG)
+
+    def test_unknown_code_is_not_a_failure(self):
+        self.assertIsNone(self.save('pcsx2', lambda n: None, code='')[0])
+        self.assertEqual(len(self.pressed), 1)
+
+    def test_half_a_cartridge_state(self):
+        file = self.home / 'x.st1'
+        whole = gzip.compress(os.urandom(5000))
+        for data, right in ((whole, True), (whole[:-100], False)):
+            file.write_bytes(data)
+            self.assertEqual(EMULATORS['rmg'].state_whole(file), right)
+
+
+class DiscCodeTest(unittest.TestCase):
+    """The code of the game, whatever kind of file it comes in."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def sniff(self, name, data):
+        (self.dir / name).write_bytes(data)
+        return identify.sniff(self.dir / name)
+
+    def test_nintendo(self):
+        disc = (b'GM8P01'.ljust(0x1C, b'\0') + struct.pack('>I', identify.GC_MAGIC) + b'Metroid').ljust(0x8000, b'\0')
+        packed = zlib.compress(disc)
+        gcz = struct.pack('<IIQQII', 0xB10BC001, 0, len(packed), len(disc), len(disc), 1)
+        files = {'a.iso': disc, 'a.rvz': b'RVZ\x01'.ljust(0x58, b'\0') + disc, 'a.wia': b'WIA\x01'.ljust(0x58, b'\0') + disc,
+                 'a.ciso': b'CISO'.ljust(0x8000, b'\0') + disc,
+                 'a.wbfs': (b'WBFS' + bytes(4) + b'\x09').ljust(0x200, b'\0') + disc,
+                 'a.gcz': gcz + struct.pack('<Q', 0) + bytes(4) + packed,
+                 'b.gcz': gcz + struct.pack('<Q', 1 << 63) + bytes(4) + disc}
+        for name, data in files.items():
+            info = self.sniff(name, data)
+            self.assertEqual((info.get('id'), info.get('platform')), ('GM8P01', 'gc'), name)
+            self.assertEqual(self.sniff(name, b'nothing'), {}, name)
+
+    def test_psp_package(self):
+        data = b'\0PBP'.ljust(0x24, b'\0') + struct.pack('<I', 0x100)
+        self.assertEqual(self.sniff('a.pbp', data.ljust(0x500, b'\0') + b'_SLES_01514')['id'], 'SLES-01514')
+
+    def test_told_by_the_emulator(self):
+        log = self.dir / 'log'
+        for emu_id, line in (('pcsx2', '[   22.4780]   Serial: SCES-53202\n'),
+                             ('duckstation', 'I/System: Game: Silent Hill | SCES-53202 | HASH-58F8ADB883D0359E\n')):
+            log.write_text('Loading\n' + line)
+            watch = health.Watch(EMULATORS[emu_id], log)
+            self.assertFalse(watch.failed())
+            self.assertEqual(watch.code, 'SCES-53202', emu_id)
+
+    def test_duckstation_state_of_an_unknown_disc(self):
+        home, game = self.dir, {'emu': 'duckstation', 'id': '', 'path': '/roms/Juego ñ.chd'}
+        folder = paths.saves_dir(home, EMULATORS['duckstation']) / 'states'
+        folder.mkdir(parents=True)
+        for name, path in (('SLES-00001_1.sav', '/roms/other.chd'), ('SLES-00002_1.sav', game['path'])):
+            path = path.encode()
+            (folder / name).write_bytes(b'DUCC'.ljust(168, b'\0') + struct.pack('<II', len(path), 176) + path)
+        self.assertEqual(states.latest(home, game)[:2], (1, folder / 'SLES-00002_1.sav'))
 
 
 class BootLineTest(unittest.TestCase):

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -30,6 +31,16 @@ for (let i = stack.length - 1; i >= 0; i--) {
         break;
     }
 }
+"""
+PANELS_SCRIPT = SCRIPT.with_name('app_panels.js')
+PANELS_NAME = 'freetvlauncher-panels'
+# undoes app_panels.js: the panels it hid are the transparent ones
+PANELS_BACK_JS = """
+for (const w of (workspace.windowList ? workspace.windowList() : workspace.clientList()))
+    if (w.dock && w.opacity === 0) {
+        w.opacity = 1;
+        w.keepBelow = false;
+    }
 """
 DESKTOP_NAME = 'freetvlauncher-desktop'
 # every window out of the way
@@ -105,6 +116,15 @@ def guard_prompts(on):
         _script('unloadScript', 's', PROMPTS_NAME)
 
 
+def hide_panels(on):
+    """Keep the desktop's panels out of sight, or give them back."""
+    if on:
+        return _run_script(PANELS_SCRIPT, PANELS_NAME)
+    path = _runtime() / 'freetvlauncher-panels.js'
+    path.write_text(PANELS_BACK_JS, encoding='utf-8')
+    return _run_script(path, PANELS_NAME)           # in the place of the one that hides them
+
+
 def raise_app(pids, names):
     """Focus the window of an app again, leaving the launcher behind it."""
     path = _runtime() / 'freetvlauncher-raise.js'
@@ -120,3 +140,8 @@ def show_desktop():
         return
     if os.environ.get('DISPLAY') and shutil.which('wmctrl'):
         subprocess.Popen(['wmctrl', '-k', 'on'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == '__main__':          # from the service: before the launcher starts and once it ends
+    in_desktop = (_runtime() / 'freetvlauncher-desktop').exists()
+    hide_panels(sys.argv[1:] == ['hide-panels'] and not in_desktop)

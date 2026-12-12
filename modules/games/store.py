@@ -209,6 +209,15 @@ class Store:
         self._game(path)['slot'] = int(slot)
         self.save_stats()
 
+    def code(self, path):
+        """The code its emulator gave the game: what its save states are named after."""
+        return self.stats.get(str(path), {}).get('code', '')
+
+    def set_code(self, path, code):
+        if code != self.code(path):
+            self._game(path)['code'] = code
+            self.save_stats()
+
     def cover_choice(self, path):
         return self.stats.get(str(path), {}).get('cover')
 

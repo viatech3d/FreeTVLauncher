@@ -1,6 +1,7 @@
 """What a game file is: its platform, its code and its title, read from the disc itself."""
 import re
 import struct
+import zlib
 from pathlib import Path
 
 GC_MAGIC, WII_MAGIC = 0xC2339F3D, 0x5D1C9EA3
@@ -36,19 +37,73 @@ def sniff(path):
         if suffix == '.cue':
             first = re.search(r'FILE\s+"?([^"\r\n]+?)"?\s+(?:BINARY|WAVE|MOTOROLA)', path.read_text(errors='replace'))
             return sniff(path.parent / first.group(1)) if first else {}
+        if suffix == '.m3u':
+            first = next((line.strip() for line in path.read_text(errors='replace').splitlines()
+                          if line.strip() and not line.startswith('#')), '')
+            return sniff(path.parent / first) if first and not first.lower().endswith('.m3u') else {}
+        if suffix in _NINTENDO:
+            with open(path, 'rb') as f:
+                info = _nintendo(_NINTENDO[suffix](f))
+            info.pop('name', None)              # these keep the name of the file
+            return info
+        if suffix == '.pbp':
+            with open(path, 'rb') as f:
+                return _pbp(f)
         if suffix in ('.iso', '.gcm', '.bin', '.img', '.mdf'):
             with open(path, 'rb') as f:
                 head = f.read(0x60)
-                if len(head) >= 0x60:
-                    gc, wii = struct.unpack('>I', head[0x1C:0x20])[0], struct.unpack('>I', head[0x18:0x1C])[0]
-                    if gc == GC_MAGIC or wii == WII_MAGIC:
-                        return {'platform': 'gc' if gc == GC_MAGIC else 'wii',
-                                'id': head[:6].decode('ascii', 'replace'),
-                                'name': head[0x20:0x60].split(b'\0')[0].decode('latin-1').strip()}
-                return _sony(f)
-    except (OSError, ValueError, struct.error):
+                return _nintendo(head) or _sony(f)
+    except (OSError, ValueError, IndexError, struct.error, zlib.error):
         pass
     return {}
+
+
+def _nintendo(head):
+    """What the first bytes of a GameCube or Wii disc say."""
+    if len(head) < 0x60:
+        return {}
+    gc, wii = struct.unpack('>I', head[0x1C:0x20])[0], struct.unpack('>I', head[0x18:0x1C])[0]
+    if gc != GC_MAGIC and wii != WII_MAGIC:
+        return {}
+    return {'platform': 'gc' if gc == GC_MAGIC else 'wii', 'id': head[:6].decode('ascii', 'replace'),
+            'name': head[0x20:0x60].split(b'\0')[0].decode('latin-1').strip()}
+
+
+def _at(offset):
+    def read(f):
+        f.seek(offset)
+        return f.read(0x60)
+    return read
+
+
+def _wbfs(f):
+    return _at(1 << min(f.read(9)[8], 20))(f)       # after one sector of the disk it was made for
+
+
+def _gcz(f):
+    """Packed in blocks: the first one, where the disc begins."""
+    f.seek(24)
+    size, blocks = struct.unpack('<II', f.read(8))
+    if not 0 < size <= 32 << 20 or not 0 < blocks <= 1 << 24:
+        return b''
+    first = struct.unpack('<Q', f.read(8))[0]
+    f.seek(32 + blocks * 12 + (first & ~(1 << 63)))
+    block = f.read(size)
+    return block[:0x60] if first >> 63 else zlib.decompressobj().decompress(block, 0x60)
+
+
+# where each kind of file has the start of the disc
+_NINTENDO = {'.rvz': _at(0x58), '.wia': _at(0x58), '.ciso': _at(0x8000), '.wbfs': _wbfs, '.gcz': _gcz}
+
+
+def _pbp(f):
+    """A PlayStation game as the PSP has it: the code is written before the disc."""
+    f.seek(0x24)
+    start = struct.unpack('<I', f.read(4))[0]
+    f.seek(start)
+    data = f.read(0x8000)
+    m = re.search(rb'_([A-Z]{4})_(\d{5})', data)
+    return {'platform': 'ps1', 'id': f'{m.group(1).decode()}-{m.group(2).decode()}'} if m else {}
 
 
 def _layout(f):
