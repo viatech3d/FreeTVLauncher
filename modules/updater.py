@@ -3,8 +3,8 @@ Self update from GitHub releases. No Qt here: every call blocks, so the
 launcher runs them in a worker thread.
 
 version.json (written by the release workflow) says what is installed and which
-repository it comes from. A git clone is fast-forwarded to the release tag; a
-downloaded release is overwritten with the new package. Then the installer runs
+repository it comes from. A git clone is moved to the release tag unless it has
+commits of its own; a downloaded release is overwritten with the new package. Then the installer runs
 again, and the previous version is put back if it fails.
 """
 import hashlib
@@ -26,7 +26,13 @@ MANIFEST = '.release-files'
 PACKAGE_ROOT = 'freetvlauncher'
 # changes here need "install.sh --system" (sudo), which cannot run unattended
 SYSTEM_DIRS = ('system/systemd/system', 'system/polkit', 'system/udev', 'system/updates')
+# the last release installed in a git clone: known to be published, whatever happens upstream
+INSTALLED_REF = 'refs/freetvlauncher/installed'
 SYSTEM_SERVICE = Path('/etc/systemd/system/freetvlauncher-remote-home.service')
+
+
+class LocalCommits(RuntimeError):
+    """The clone has commits of its own: updating would lose them."""
 
 
 def info():
@@ -55,8 +61,10 @@ def parse(version):
 
 
 def _git(*args, timeout=120):
-    return subprocess.run(['git', '-C', str(APP_DIR), *args], capture_output=True, text=True,
-                          timeout=timeout, check=True).stdout.strip()
+    r = subprocess.run(['git', '-C', str(APP_DIR), *args], capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:       # with git's own words, for the log
+        raise subprocess.SubprocessError(f'git {args[0]}: {r.stderr.strip()[-500:] or r.returncode}')
+    return r.stdout.strip()
 
 
 def is_clone():
@@ -133,11 +141,33 @@ def _run_installer(*args, progress=None):
         raise RuntimeError(f'installer failed: {output[-500:]}')
 
 
+def _is_ancestor(old, new):
+    code = subprocess.run(['git', '-C', str(APP_DIR), 'merge-base', '--is-ancestor', old, new],
+                          capture_output=True, timeout=120).returncode
+    return code == 0            # 1: no, 128: one of them does not exist
+
+
+def _nothing_of_its_own(target):
+    """With the history of the repository rewritten, HEAD is not in the release.
+    True if it can be left behind without losing work: the release went through
+    these very files, or HEAD was itself published."""
+    if _git('rev-parse', 'HEAD^{tree}') in _git('log', '--format=%T', target).split():
+        return True
+    return any(_is_ancestor('HEAD', ref) for ref in ('refs/remotes/origin/main', INSTALLED_REF))
+
+
 def _apply_git(release):
     old = _git('rev-parse', 'HEAD')
     _git('fetch', '--quiet', '--no-tags', f"https://github.com/{release['repo']}.git",
          f"refs/tags/{release['tag']}")
-    _git('merge', '--quiet', '--ff-only', 'FETCH_HEAD^{commit}')
+    target = _git('rev-parse', 'FETCH_HEAD^{commit}')
+    if _is_ancestor(old, target):
+        _git('merge', '--quiet', '--ff-only', target)
+    elif _nothing_of_its_own(target):
+        _git('reset', '--quiet', '--keep', target)      # fails rather than lose edited files
+    else:
+        raise LocalCommits(f'{old[:7]} has commits that are not in {release["tag"]}')
+    _git('update-ref', INSTALLED_REF, target)
     return lambda: _git('reset', '--quiet', '--keep', old)
 
 

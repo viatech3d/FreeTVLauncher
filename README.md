@@ -216,7 +216,7 @@ To turn the lock off for good: Settings > System > Lock keyboard shortcuts.
 FreeTVLauncher looks for a new version and installs it when the TV is not in use. Turn it
 off in Settings > System > Updates, where apps and system packages are updated too.
 
-A git clone is only updated on `main` without local changes. If a version changes the
+A git clone is only updated on `main` without local changes or commits. If a version changes the
 system services, a notification asks to install them.
 
 ## Troubleshooting

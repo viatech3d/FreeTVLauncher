@@ -1020,15 +1020,19 @@ class SelfUpdate:
         def work():
             try:
                 return {'system': updater.install(release, cls.job.set)}
+            except updater.LocalCommits as e:
+                print(f"[update] {release['version']}: {e}")
+                return {'local_commits': True}
             except Exception as e:
                 print(f"[update] {release['version']}: {e}")
                 return None
 
         def done(res):
             cls.installing = False
-            if not res:
+            if not res or res.get('local_commits'):
+                why = tr('This copy has changes of its own') if res else ''
                 # asked for by hand it is always news; unattended, once for each version
-                L.notify('update-launcher', tr('Could not update FreeTVLauncher'), icon='info', action='updates',
+                L.notify('update-launcher', tr('Could not update FreeTVLauncher'), why, 'info', 'updates',
                          tag=None if page else release['version'])
                 if page:
                     _refresh_if_top(L, page)

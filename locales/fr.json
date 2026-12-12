@@ -125,6 +125,7 @@
  "Could not read the backup: {0}": "Lecture de la sauvegarde impossible : {0}",
  "Could not scan for devices": "Recherche d’appareils impossible",
  "Could not update FreeTVLauncher": "Mise à jour de FreeTVLauncher impossible",
+ "This copy has changes of its own": "Cette copie contient ses propres modifications",
  "Could not update the apps": "Mise à jour des applis impossible",
  "Cover": "Jaquette",
  "Cover created for {0}": "Jaquette créée pour {0}",

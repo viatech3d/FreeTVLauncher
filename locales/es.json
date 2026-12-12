@@ -125,6 +125,7 @@
  "Could not read the backup: {0}": "No se pudo leer la copia: {0}",
  "Could not scan for devices": "No se pudo buscar dispositivos",
  "Could not update FreeTVLauncher": "No se pudo actualizar FreeTVLauncher",
+ "This copy has changes of its own": "Esta copia tiene cambios propios",
  "Could not update the apps": "No se pudieron actualizar las apps",
  "Cover": "Portada",
  "Cover created for {0}": "Portada creada para {0}",
