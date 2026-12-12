@@ -116,6 +116,21 @@ _ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 _FLATPAK = re.compile(r'(?:Installing|Updating|Uninstalling)(?: (\d+)/(\d+))?\u2026[^%\r\n]*?(\d+)%')
 
 
+def flatpak_env():
+    """For a flatpak command whose output is read: messages in English.
+
+    The user's languages stay in LANGUAGE: flatpak downloads only the locales of the ones it
+    sees there, and an app without its user's locale can abort (Dolphin did on saving a state)."""
+    langs = ['en']
+    for var, value in sorted(os.environ.items()):
+        if var in ('LANG', 'LANGUAGE') or var.startswith('LC_'):
+            for name in value.split(':'):
+                m = re.match(r'([a-z]{2,3})(?=[_.@]|$)', name)
+                if m and m.group(1) not in langs:
+                    langs.append(m.group(1))
+    return dict(os.environ, LC_ALL='C.UTF-8', LANGUAGE=':'.join(langs))
+
+
 def parse_flatpak(text):
     """Overall percent of a flatpak transaction, or None."""
     found = _FLATPAK.findall(_ANSI.sub('', text))

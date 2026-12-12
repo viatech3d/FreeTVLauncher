@@ -72,7 +72,7 @@ from modules.atv.overlays import LaunchSplash, VolumeOSD
 from modules.atv.osd_overlay import VolumeOverlay
 from modules.atv.splash_overlay import SplashOverlay
 from modules.atv.gamepad import Gamepad
-from modules.atv.services import Volume, VolumeWatcher, MediaWatcher, ControlServer, Watchdog, runtime_dir
+from modules.atv.services import Volume, VolumeWatcher, MediaWatcher, ControlServer, Watchdog, runtime_dir, tell_systemd
 from modules.atv.youtube import YouTubeFeed
 from modules.atv import single_instance
 from modules.atv.system_settings import Updates, SelfUpdate, Bluetooth
@@ -1827,6 +1827,7 @@ class FreeTVLauncher(QMainWindow):
     def restart_launcher(self):
         self.save_config()
         self.cleanup()
+        tell_systemd('WATCHDOG_USEC=900000000')     # the same service starts again: 15 min, as its first start
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
     # ================================================================== parental control (boot lock)
@@ -1926,6 +1927,7 @@ def main():
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     # opened again while running (its icon): bring that one back
     if single_instance.show_running():
+        tell_systemd('READY=1')             # leaving is no failure to start
         return
     app = QApplication(sys.argv)
     app.setApplicationName('FreeTVLauncher')

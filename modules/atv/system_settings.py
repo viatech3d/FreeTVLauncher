@@ -838,7 +838,7 @@ class Updates:
 
         def work():
             # English, and on a terminal: only there it tells how far it is
-            env = dict(os.environ, LC_ALL='C.UTF-8', LANGUAGE='en', TERM='xterm', COLUMNS='120')
+            env = dict(update_progress.flatpak_env(), TERM='xterm', COLUMNS='120')
             return update_progress.run(['flatpak', 'update', '-y'], read, timeout=3600,
                                        env=env, terminal=True)
 
