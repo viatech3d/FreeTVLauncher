@@ -74,7 +74,7 @@ Pick how much to install:
 |---|---|---|
 | `./scripts/install.sh` | The app and its menu entry | No |
 | `./scripts/install.sh --kiosk` | Also starts with the session | No |
-| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, gamepad vibration, system updates | Yes |
+| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, gamepad vibration, system updates, boot animation | Yes |
 
 For a TV, use `--system`. Without it, start the launcher from the application menu or with
 `./scripts/launcher.sh`.
@@ -222,15 +222,16 @@ system services, a notification asks to install them.
 
 ## Boot animation
 
-Optional. An animation while the computer starts and switches off, instead of the logo of
-the distribution, and the same picture while KDE Plasma starts:
+`install.sh --system` puts an animation while the computer starts and switches off, in the
+place of the distribution's, and the same picture while KDE Plasma starts. Plasma's wallpaper
+becomes black, as it is seen for a moment before the launcher. It needs Plymouth, with
+`quiet splash` in the kernel options; without Plymouth it is skipped.
 
-```
-./scripts/boot-splash.sh install
-./scripts/boot-splash.sh remove
-```
+| Command | What it does |
+|---|---|
+| `./scripts/boot-splash.sh remove` | Back to what there was before. Updates do not bring it back |
+| `./scripts/boot-splash.sh install` | Puts it again |
 
-It needs Plymouth, with `quiet splash` in the kernel options, and asks for the password.
 The images are drawn by `scripts/make-boot-splash.py`.
 
 ## Troubleshooting

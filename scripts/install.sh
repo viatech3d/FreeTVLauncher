@@ -8,7 +8,8 @@ Usage: ${0} [--kiosk] [--system]
   (none)    app and menu entry
   --kiosk   also start with the session (user service, helper scripts)
   --system  also remote Home/Menu buttons, keyboard lock, game save states,
-            gamepad vibration and system updates (sudo)
+            gamepad vibration, system updates and boot animation (sudo);
+            scripts/boot-splash.sh remove takes the animation away
 USAGE
 }
 
