@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Id": "freetvlauncher",
+        "Name": "FreeTVLauncher",
+        "Description": "Goes on with the boot animation while the desktop starts",
+        "License": "MIT",
+        "Version": "1.0"
+    },
+    "X-Plasma-APIVersion": "2"
+}

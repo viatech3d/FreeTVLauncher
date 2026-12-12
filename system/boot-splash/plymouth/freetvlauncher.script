@@ -1,0 +1,238 @@
+// FreeTVLauncher boot animation. Booting: the intro once, then the loop until
+// the desktop starts. Switching off and restarting: the closing once.
+// The images are drawn by scripts/make-boot-splash.py for a 1920x1080 screen
+// and loaded one at a time: all of them together would take too much memory.
+
+// places: from the centre of the screen, written by scripts/make-boot-splash.py
+intro_x[0] = 0; intro_y[0] = 0;
+intro_x[1] = -467; intro_y[1] = -334;
+intro_x[2] = -578; intro_y[2] = -337;
+intro_x[3] = -587; intro_y[3] = -304;
+intro_x[4] = -544; intro_y[4] = -236;
+intro_x[5] = -413; intro_y[5] = -309;
+intro_x[6] = -499; intro_y[6] = -344;
+intro_x[7] = -579; intro_y[7] = -380;
+intro_x[8] = -587; intro_y[8] = -352;
+intro_x[9] = -582; intro_y[9] = -292;
+intro_x[10] = -531; intro_y[10] = -280;
+intro_x[11] = -437; intro_y[11] = -344;
+intro_x[12] = -500; intro_y[12] = -380;
+intro_x[13] = -568; intro_y[13] = -384;
+intro_x[14] = -604; intro_y[14] = -376;
+intro_x[15] = -604; intro_y[15] = -364;
+intro_x[16] = -588; intro_y[16] = -340;
+intro_x[17] = -560; intro_y[17] = -312;
+intro_x[18] = -524; intro_y[18] = -332;
+intro_x[19] = -488; intro_y[19] = -352;
+intro_x[20] = -444; intro_y[20] = -364;
+intro_x[21] = -452; intro_y[21] = -364;
+intro_x[22] = -464; intro_y[22] = -360;
+intro_x[23] = -460; intro_y[23] = -352;
+intro_x[24] = -452; intro_y[24] = -344;
+intro_x[25] = -436; intro_y[25] = -340;
+intro_x[26] = -424; intro_y[26] = -332;
+intro_x[27] = -408; intro_y[27] = -328;
+intro_x[28] = -392; intro_y[28] = -320;
+intro_x[29] = -376; intro_y[29] = -312;
+intro_x[30] = -364; intro_y[30] = -308;
+intro_x[31] = -352; intro_y[31] = -304;
+intro_x[32] = -340; intro_y[32] = -300;
+intro_x[33] = -332; intro_y[33] = -296;
+intro_x[34] = -324; intro_y[34] = -296;
+intro_x[35] = -320; intro_y[35] = -292;
+intro_x[36] = -320; intro_y[36] = -292;
+intro_x[37] = -320; intro_y[37] = -292;
+intro_x[38] = -320; intro_y[38] = -292;
+intro_x[39] = -320; intro_y[39] = -292;
+intro_x[40] = -320; intro_y[40] = -292;
+intro_x[41] = -320; intro_y[41] = -292;
+intro_x[42] = -320; intro_y[42] = -292;
+intro_x[43] = -320; intro_y[43] = -292;
+intro_x[44] = -320; intro_y[44] = -292;
+intro_x[45] = -320; intro_y[45] = -292;
+intro_x[46] = -320; intro_y[46] = -292;
+intro_x[47] = -320; intro_y[47] = -292;
+intro_x[48] = -320; intro_y[48] = -292;
+intro_x[49] = -320; intro_y[49] = -292;
+intro_x[50] = -320; intro_y[50] = -292;
+intro_x[51] = -324; intro_y[51] = -292;
+intro_x[52] = -324; intro_y[52] = -292;
+intro_x[53] = -324; intro_y[53] = -292;
+intro_x[54] = -324; intro_y[54] = -292;
+intro_x[55] = -324; intro_y[55] = -292;
+intro_x[56] = -324; intro_y[56] = -292;
+intro_x[57] = -324; intro_y[57] = -292;
+intro_x[58] = -332; intro_y[58] = -292;
+intro_x[59] = -344; intro_y[59] = -288;
+intro_x[60] = -360; intro_y[60] = -284;
+intro_x[61] = -380; intro_y[61] = -284;
+intro_x[62] = -400; intro_y[62] = -280;
+intro_x[63] = -424; intro_y[63] = -276;
+intro_x[64] = -448; intro_y[64] = -268;
+intro_x[65] = -476; intro_y[65] = -264;
+intro_x[66] = -500; intro_y[66] = -260;
+intro_x[67] = -528; intro_y[67] = -252;
+intro_x[68] = -552; intro_y[68] = -248;
+intro_x[69] = -572; intro_y[69] = -244;
+intro_x[70] = -588; intro_y[70] = -240;
+intro_x[71] = -604; intro_y[71] = -236;
+intro_x[72] = -616; intro_y[72] = -232;
+intro_x[73] = -620; intro_y[73] = -232;
+intro_x[74] = -624; intro_y[74] = -228;
+intro_x[75] = -624; intro_y[75] = -228;
+intro_x[76] = -624; intro_y[76] = -228;
+intro_x[77] = -624; intro_y[77] = -228;
+intro_x[78] = -624; intro_y[78] = -228;
+intro_x[79] = -624; intro_y[79] = -228;
+intro_x[80] = -624; intro_y[80] = -228;
+intro_x[81] = -624; intro_y[81] = -228;
+intro_x[82] = -624; intro_y[82] = -228;
+intro_x[83] = -624; intro_y[83] = -228;
+intro_count = 84;
+off_x[0] = 0; off_y[0] = 0;
+off_x[1] = -537; off_y[1] = -140;
+off_x[2] = -538; off_y[2] = -140;
+off_x[3] = -538; off_y[3] = -144;
+off_x[4] = -584; off_y[4] = -192;
+off_x[5] = -596; off_y[5] = -204;
+off_x[6] = -596; off_y[6] = -204;
+off_x[7] = -596; off_y[7] = -204;
+off_x[8] = -624; off_y[8] = -228;
+off_x[9] = -616; off_y[9] = -232;
+off_x[10] = -600; off_y[10] = -236;
+off_x[11] = -572; off_y[11] = -244;
+off_x[12] = -540; off_y[12] = -252;
+off_x[13] = -500; off_y[13] = -260;
+off_x[14] = -460; off_y[14] = -268;
+off_x[15] = -420; off_y[15] = -276;
+off_x[16] = -384; off_y[16] = -280;
+off_x[17] = -356; off_y[17] = -288;
+off_x[18] = -332; off_y[18] = -292;
+off_x[19] = -324; off_y[19] = -292;
+off_x[20] = -324; off_y[20] = -292;
+off_x[21] = -324; off_y[21] = -292;
+off_x[22] = -324; off_y[22] = -292;
+off_x[23] = -320; off_y[23] = -292;
+off_x[24] = -320; off_y[24] = -292;
+off_x[25] = -320; off_y[25] = -292;
+off_x[26] = -320; off_y[26] = -292;
+off_x[27] = -320; off_y[27] = -292;
+off_x[28] = -320; off_y[28] = -292;
+off_x[29] = -328; off_y[29] = -292;
+off_x[30] = -336; off_y[30] = -296;
+off_x[31] = -344; off_y[31] = -296;
+off_x[32] = -356; off_y[32] = -300;
+off_x[33] = -372; off_y[33] = -300;
+off_x[34] = -384; off_y[34] = -296;
+off_x[35] = -392; off_y[35] = -288;
+off_x[36] = -400; off_y[36] = -276;
+off_x[37] = -396; off_y[37] = -292;
+off_x[38] = -372; off_y[38] = -304;
+off_x[39] = -320; off_y[39] = -320;
+off_x[40] = -360; off_y[40] = -340;
+off_x[41] = -420; off_y[41] = -348;
+off_x[42] = -464; off_y[42] = -344;
+off_x[43] = -500; off_y[43] = -312;
+off_x[44] = -519; off_y[44] = -274;
+off_x[45] = -506; off_y[45] = -227;
+off_x[46] = -432; off_y[46] = -264;
+off_x[47] = -371; off_y[47] = -312;
+off_x[48] = -507; off_y[48] = -332;
+off_x[49] = -579; off_y[49] = -328;
+off_x[50] = -583; off_y[50] = -281;
+off_count = 51;
+logo_x = -624; logo_y = -228;
+loop_x = -598; loop_y = -200; loop_count = 100;
+// end of places
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+scale = Window.GetWidth() / 1920;
+if (Window.GetHeight() / 1080 < scale) scale = Window.GetHeight() / 1080;
+center_x = Window.GetX() + Window.GetWidth() / 2;
+center_y = Window.GetY() + Window.GetHeight() / 2;
+
+fun show(sprite, file, x, y) {
+    image = Image(file);
+    if (scale != 1) image = image.Scale(image.GetWidth() * scale, image.GetHeight() * scale);
+    sprite.SetImage(image);
+    sprite.SetPosition(Math.Int(center_x + x * scale), Math.Int(center_y + y * scale), sprite.z);
+}
+
+picture = Sprite();     // the intro, the closing, and the whole logo under the loop
+picture.z = 1;
+turning = Sprite();     // the frame of the TV, its colours going around
+turning.z = 2;
+
+mode = Plymouth.GetMode();
+closing = mode == "shutdown" || mode == "reboot";
+tick = 0;
+frame = 0;
+
+fun refresh() {
+    // called 50 times a second, for 25 images
+    tick++;
+    if (tick % 2) return;
+
+    if (closing) {
+        if (frame < off_count) show(picture, "off-" + frame + ".png", off_x[frame], off_y[frame]);
+        else if (frame == off_count) picture.SetOpacity(0);
+    }
+    else if (frame < intro_count) show(picture, "intro-" + frame + ".png", intro_x[frame], intro_y[frame]);
+    else {
+        if (frame == intro_count) show(picture, "logo.png", logo_x, logo_y);
+        show(turning, "loop-" + ((frame - intro_count) % loop_count) + ".png", loop_x, loop_y);
+    }
+    frame++;
+}
+Plymouth.SetRefreshFunction(refresh);
+
+// ---------------------------------------------------------------- text
+// Between the name and the author: the disk password, questions, and messages
+// such as a disk check.
+fun line(sprite, text, y) {
+    image = Image.Text(text, 0.91, 0.92, 0.93);
+    sprite.SetImage(image);
+    sprite.SetPosition(center_x - image.GetWidth() / 2, center_y + y * scale, 10);
+    sprite.SetOpacity(1);
+}
+
+prompt_line = Sprite();
+answer_line = Sprite();
+message_line = Sprite();
+
+fun ask_password(prompt, bullets) {
+    dots = "";
+    for (i = 0; i < bullets; i++) dots += "*";
+    line(prompt_line, prompt, 200);
+    line(answer_line, dots + " ", 245);
+}
+Plymouth.SetDisplayPasswordFunction(ask_password);
+
+fun ask_question(prompt, answer) {
+    line(prompt_line, prompt, 200);
+    line(answer_line, answer + " ", 245);
+}
+Plymouth.SetDisplayQuestionFunction(ask_question);
+
+fun back_to_normal() {
+    prompt_line.SetOpacity(0);
+    answer_line.SetOpacity(0);
+}
+Plymouth.SetDisplayNormalFunction(back_to_normal);
+
+fun message(text) {
+    line(message_line, text, 300);
+}
+Plymouth.SetMessageFunction(message);
+
+fun hide_message(text) {
+    message_line.SetOpacity(0);
+}
+Plymouth.SetHideMessageFunction(hide_message);
+
+fun system_update(percent) {
+    line(message_line, percent + "%", 300);
+}
+Plymouth.SetSystemUpdateFunction(system_update);

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=FreeTVLauncher
+Description=The TV of the logo drawn by three strokes of light
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/freetvlauncher
+ScriptFile=/usr/share/plymouth/themes/freetvlauncher/freetvlauncher.script

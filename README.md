@@ -24,6 +24,7 @@ If you enjoy this project, you can support it on
 - [Parental control](#parental-control)
 - [Desktop mode and kiosk lock](#desktop-mode-and-kiosk-lock)
 - [Updates](#updates)
+- [Boot animation](#boot-animation)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
 - [Command line](#command-line)
@@ -218,6 +219,19 @@ off in Settings > System > Updates, where apps and system packages are updated t
 
 A git clone is only updated on `main` without local changes or commits. If a version changes the
 system services, a notification asks to install them.
+
+## Boot animation
+
+Optional. An animation while the computer starts and switches off, instead of the logo of
+the distribution, and the same picture while KDE Plasma starts:
+
+```
+./scripts/boot-splash.sh install
+./scripts/boot-splash.sh remove
+```
+
+It needs Plymouth, with `quiet splash` in the kernel options, and asks for the password.
+The images are drawn by `scripts/make-boot-splash.py`.
 
 ## Troubleshooting
 
