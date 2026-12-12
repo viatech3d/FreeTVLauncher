@@ -258,6 +258,14 @@ class Gamepad(QObject):
                 print(f"[gamepad] pause: {e}")
 
     def cleanup(self):
+        # nothing may read the pad from here on: once pygame is closed, asking
+        # for its name brings the whole launcher down
+        for name in ('_poll', '_detect'):
+            timer = getattr(self, name, None)
+            if timer:
+                timer.stop()
+        self.js = self.gc = None
+        self._opened.clear()
         try:
             if AVAILABLE:
                 pygame.quit()
