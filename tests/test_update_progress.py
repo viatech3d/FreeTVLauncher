@@ -1,7 +1,9 @@
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from modules import update_progress as up
 
@@ -42,6 +44,15 @@ class ProgressTest(unittest.TestCase):
         self.assertEqual(up.parse_flatpak(self.FLATPAK), 70)
         self.assertEqual(up.parse_flatpak('Updating\u2026 ## 25%'), 25)
         self.assertIsNone(up.parse_flatpak('Looking for matches\u2026'))
+
+    def test_flatpak_keeps_the_languages_of_the_user(self):
+        user = {'LANG': 'es_ES.UTF-8', 'LC_TIME': 'fr_FR.UTF-8', 'LANGUAGE': 'ca:es', 'LC_NAME': 'C.UTF-8'}
+        with mock.patch.dict(os.environ, user, clear=True):
+            env = up.flatpak_env()
+        self.assertEqual(env['LC_ALL'], 'C.UTF-8')              # its messages are read in English
+        langs = env['LANGUAGE'].split(':')
+        self.assertEqual(langs[0], 'en')
+        self.assertEqual(set(langs), {'en', 'es', 'fr', 'ca'})
 
     def test_installer_steps_match_the_script(self):
         script = (Path(__file__).parents[1] / 'scripts' / 'install.sh').read_text()

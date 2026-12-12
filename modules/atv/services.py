@@ -35,6 +35,9 @@ def _getaddrinfo_v4_first(*args, **kwargs):
 socket.getaddrinfo = _getaddrinfo_v4_first
 
 
+DISK_BUSY = 10
+
+
 def runtime_dir():
     return Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
 
@@ -270,33 +273,59 @@ class ControlServer(QObject):
 
 
 # ====================================================================== watchdog
+def disk_busy(path='/proc/pressure/io'):
+    """Whether programs are being held back by the disk: DISK_BUSY % of the last 10 seconds or more."""
+    try:
+        with open(path) as f:
+            return float(re.search(r'some avg10=([\d.]+)', f.read()).group(1)) >= DISK_BUSY
+    except (OSError, AttributeError):
+        return False
+
+
+def tell_systemd(message):
+    """One sd_notify message. Nothing to do when systemd did not start us."""
+    addr = os.environ.get('NOTIFY_SOCKET')
+    if not addr:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(message.encode(), '\0' + addr[1:] if addr.startswith('@') else addr)
+    except OSError as e:
+        print(f"[watchdog] notify failed: {e}")
+
+
 class Watchdog(QObject):
     """Sends WATCHDOG=1 to systemd from the Qt event loop. If the loop stalls
-    for longer than WatchdogSec, systemd kills and restarts the launcher."""
+    for longer than WatchdogSec, systemd kills and restarts the launcher.
+
+    A loop that waits for the disk (a large copy) is slow, not hung, and starting
+    again needs the disk even more: then a thread sends it instead."""
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.addr = os.environ.get('NOTIFY_SOCKET')
         usec = int(os.environ.get('WATCHDOG_USEC', '0') or 0)
         self.timer = None
-        if not self.addr:
+        if not os.environ.get('NOTIFY_SOCKET'):
             return
-        if self.addr.startswith('@'):
-            self.addr = '\0' + self.addr[1:]
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        self.notify('READY=1')
+        # its usual limit again after restart_launcher()
+        tell_systemd(f'READY=1\nWATCHDOG_USEC={usec}' if usec else 'READY=1')
         if usec:
             self.timer = QTimer(self)
-            self.timer.timeout.connect(lambda: self.notify('WATCHDOG=1'))
+            self.timer.timeout.connect(self._beat)
             self.timer.start(max(1000, usec // 1000 // 3))
             print(f"[watchdog] enabled, every {self.timer.interval()} ms")
+            self.last = time.monotonic()
+            threading.Thread(target=self._cover, args=(self.timer.interval() / 1000,), daemon=True).start()
 
-    def notify(self, msg):
-        try:
-            self.sock.sendto(msg.encode(), self.addr)
-        except Exception as e:
-            print(f"[watchdog] notify failed: {e}")
+    def _beat(self):
+        self.last = time.monotonic()
+        tell_systemd('WATCHDOG=1')
+
+    def _cover(self, seconds):
+        while True:
+            time.sleep(seconds / 2)
+            if time.monotonic() - self.last > seconds * 1.5 and disk_busy():
+                tell_systemd('WATCHDOG=1')
 
     def stopping(self):
-        if self.addr:
-            self.notify('STOPPING=1')
+        tell_systemd('STOPPING=1')

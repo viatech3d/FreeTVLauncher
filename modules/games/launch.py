@@ -103,6 +103,9 @@ def plan(game, store, resume=None):
         folders |= {str(f) for f in storage['ro']}
         argv += [f'--filesystem={f}:ro' for f in sorted(folders)]      # only what it must read
         argv += [f'--filesystem={f}:rw' for f in sorted(str(f) for f in storage['rw'])]
+        # the sandbox may lack the user's locale: some emulators (Dolphin, writing the date of a
+        # save state) then abort. This one is in every runtime
+        argv.append('--env=LC_ALL=C.UTF-8')
         if mappings:
             argv.append('--env=SDL_GAMECONTROLLERCONFIG=' + mappings)
         argv.append(found.flatpak)

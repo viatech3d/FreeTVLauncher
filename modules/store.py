@@ -50,10 +50,6 @@ def _flatpak(*args, timeout=120, **options):
                           stdin=subprocess.DEVNULL, **options)
 
 
-def _english():
-    return dict(os.environ, LC_ALL='C.UTF-8', LANGUAGE='en')
-
-
 def _open(url, timeout=15):
     request = urllib.request.Request(url, headers={'User-Agent': 'FreeTVLauncher'})
     return urllib.request.urlopen(request, timeout=timeout)
@@ -191,7 +187,7 @@ def integrated(apps):
 
 def download_size(app_id):
     """Download size as flatpak writes it, or ''."""
-    out = _flatpak('remote-info', '--user', REMOTE, app_id, timeout=60, env=_english()).stdout
+    out = _flatpak('remote-info', '--user', REMOTE, app_id, timeout=60, env=update_progress.flatpak_env()).stdout
     for line in out.splitlines():
         key, _, value = line.partition(':')
         if key.strip() == 'Download':
@@ -226,7 +222,7 @@ def _transaction(args, on_percent):
         if percent is not None:
             on_percent(percent)
     # English, and on a terminal: only there it tells how far it is
-    env = dict(_english(), TERM='xterm', COLUMNS='120')
+    env = dict(update_progress.flatpak_env(), TERM='xterm', COLUMNS='120')
     code, output = update_progress.run(['flatpak', *args], read, timeout=3600, env=env, terminal=True)
     if code != 0:
         print(f'[store] flatpak {args[0]} failed:\n{output[-600:]}')

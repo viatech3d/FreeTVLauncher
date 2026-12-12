@@ -298,6 +298,19 @@ class NewSettingsFileTest(unittest.TestCase):
                 launch.plan({'emu': emu.id, 'path': str(game)}, store)
                 self.assertEqual(inifile.read(ini, 'UI', 'SettingsVersion'), '2')
 
+    def test_a_flatpak_gets_a_locale_its_sandbox_has(self):
+        # without the user's locale in it Dolphin aborted on every save state
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'cfg')
+            game = Path(tmp) / 'A.iso'
+            game.write_bytes(b'0' * 4096)
+            found = detect.Found('flatpak', ['flatpak', 'run'], flatpak='org.DolphinEmu.dolphin-emu')
+            with mock.patch.object(detect, 'find', lambda *a: found), \
+                    mock.patch.object(launch.check, 'problem', lambda *a: None), \
+                    mock.patch('modules.games.controllers.pads', lambda: []):
+                argv = launch.plan({'emu': 'dolphin', 'path': str(game)}, store)
+        self.assertIn('--env=LC_ALL=C.UTF-8', argv[:argv.index(found.flatpak)])
+
 
 class HotkeyTest(unittest.TestCase):
     def test_duckstation_saves_without_its_slot_picker(self):

@@ -4,7 +4,10 @@ After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-Type=simple
+# Started once its window is up (READY=1): the watchdog counts from then on, so a
+# slow start, with the disk busy copying games, is never cut short.
+Type=notify
+TimeoutStartSec=15min
 WorkingDirectory=@APPDIR@
 Environment=PYTHONUNBUFFERED=1
 # pygame/SDL would otherwise inhibit the screensaver/suspend for as long as
@@ -14,9 +17,10 @@ ExecStart="@APPDIR@/scripts/launcher.sh"
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=10
-# The launcher pings systemd from its event loop; if the UI freezes for
-# 60 s, systemd kills it and Restart=on-failure brings it back.
-WatchdogSec=60
+# The launcher pings systemd from its event loop; if the UI freezes for this
+# long, and not for want of a busy disk, systemd kills it and Restart=on-failure
+# brings it back.
+WatchdogSec=120
 NotifyAccess=main
 
 [Install]
