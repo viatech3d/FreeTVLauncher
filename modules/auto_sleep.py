@@ -5,26 +5,33 @@ the computer goes to sleep.
 The input service (system/bin/freetvlauncher-home-listener.py) notes the last
 keyboard, mouse or gamepad use, so this works with any desktop and with any app
 in front. It never sleeps while something plays: sound, a media player, an app
-asking the desktop or the system to stay awake, or a download count as use.
+asking the desktop or the system to stay awake, or a download count as use. A
+program that only keeps the sound open, in silence, does not.
 
 While it is on, the desktop's own automatic sleep is turned off (KDE, GNOME) so
-that it does not come first; the previous values are kept on disk.
+that it does not come first. Its lock screen is off as long as the launcher runs:
+modules/desktop_settings.py.
 """
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
+from array import array
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+
+from modules.desktop_settings import DesktopLock, DesktopSleep, attempt as _try, run as _run
 
 CHOICES = (0, 15, 30, 60, 120, 180)     # minutes, 0 = off
 DEFAULT = 30
 TICK_MS = 15000
 STALE_S = 40                            # the input service writes every 10 s
+LISTEN_S = 1
+NOISE = 2                               # of 32768: what silence may measure
+UNUSED_S = 60                           # before that, no need to look for what is playing
 RESUMED_S = 5                           # a jump this long means the computer slept
 
 
@@ -43,20 +50,8 @@ def last_input():
         return None
 
 
-def _run(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=True,
-                          env={**os.environ, 'LC_ALL': 'C'}).stdout
-
-
-def _try(*cmd):
-    try:
-        return _run(*cmd)
-    except (OSError, subprocess.SubprocessError):
-        return ''
-
-
 def sound_playing(ignore=()):
-    """Some stream is running. `ignore`: process ids that do not count.
+    """Some stream is being heard. `ignore`: process ids that do not count.
     If it cannot be told, it counts as playing."""
     try:
         streams = _run('pactl', 'list', 'sink-inputs')
@@ -67,8 +62,33 @@ def sound_playing(ignore=()):
     for stream in streams.split('Sink Input #')[1:]:
         pid = re.search(r'application\.process\.id = "(\d+)"', stream)
         if 'Corked: no' in stream and not (pid and int(pid[1]) in ignore):
-            return True
+            # muted by the user, it may still be what they watch
+            if 'Mute: yes' in stream or not _silent(stream.split()[0]):
+                return True
     return False
+
+
+def _silent(stream):
+    """Nothing comes out of a stream for a second. The speech service of the system, and some
+    apps, keep one open for ever and send silence, or nothing at all. False if it cannot be told."""
+    try:
+        p = subprocess.Popen(['parec', f'--monitor-stream={stream}', '--raw', '--format=s16le', '--rate=8000',
+                              '--channels=1', '--latency-msec=100'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    late = threading.Event()
+    limit = threading.Timer(LISTEN_S * 3, lambda: (late.set(), p.kill()))
+    limit.start()
+    try:
+        data = p.stdout.read(int(LISTEN_S * 8000) * 2)
+    finally:
+        limit.cancel()
+        p.kill()
+        p.stdout.close()
+        p.wait()
+    heard = array('h', data[:len(data) // 2 * 2])
+    complete = len(heard) == int(LISTEN_S * 8000) or late.is_set()
+    return complete and all(-NOISE <= v <= NOISE for v in heard)
 
 
 def _alsa_playing(root='/proc/asound'):
@@ -139,101 +159,6 @@ def busy_reason(ignore=()):
     return None
 
 
-class _Plasma:
-    GROUPS = ('AC', 'Battery', 'LowBattery')
-
-    def __init__(self):
-        v = os.environ.get('KDE_SESSION_VERSION', '6')
-        self.reader = shutil.which(f'kreadconfig{v}')
-        self.writer = shutil.which(f'kwriteconfig{v}')
-
-    def available(self):
-        return bool(self.reader and self.writer)
-
-    @staticmethod
-    def _key(group):
-        return ('--file', 'powerdevilrc', '--group', group, '--group', 'SuspendAndShutdown',
-                '--key', 'AutoSuspendAction')
-
-    def read(self):
-        return {g: _run(self.reader, *self._key(g)).strip() for g in self.GROUPS}
-
-    def disable(self, old):
-        for group in old:
-            _run(self.writer, *self._key(group), '0')
-        self._reload()
-
-    def restore(self, old):
-        for group, value in old.items():
-            _run(self.writer, *self._key(group), *((value,) if value else ('--delete',)))
-        self._reload()
-
-    @staticmethod
-    def _reload():
-        _try('busctl', '--user', 'call', 'org.kde.Solid.PowerManagement', '/org/kde/Solid/PowerManagement',
-             'org.kde.Solid.PowerManagement', 'reparseConfiguration')
-        _try('busctl', '--user', 'call', 'org.kde.Solid.PowerManagement', '/org/kde/Solid/PowerManagement',
-             'org.kde.Solid.PowerManagement', 'refreshStatus')
-
-
-class _Gnome:
-    SCHEMA = 'org.gnome.settings-daemon.plugins.power'
-    KEYS = ('sleep-inactive-ac-type', 'sleep-inactive-battery-type')
-
-    def available(self):
-        return bool(shutil.which('gsettings') and _try('gsettings', 'list-keys', self.SCHEMA))
-
-    def read(self):
-        return {k: _run('gsettings', 'get', self.SCHEMA, k).strip() for k in self.KEYS}
-
-    def disable(self, old):
-        for key in old:
-            _run('gsettings', 'set', self.SCHEMA, key, "'nothing'")
-
-    def restore(self, old):
-        for key, value in old.items():
-            _run('gsettings', 'set', self.SCHEMA, key, value)
-
-
-def _backend():
-    desktops = os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
-    for name, make in (('KDE', _Plasma), ('GNOME', _Gnome)):
-        if name in desktops:
-            backend = make()
-            return backend if backend.available() else None
-    return None
-
-
-class DesktopSleep:
-    """The desktop's own automatic sleep."""
-
-    def __init__(self, state_dir):
-        self.saved = Path(state_dir) / 'desktop_sleep.json'
-        self.backend = _backend()
-
-    def disable(self):
-        if not self.backend:
-            return
-        try:
-            if self.saved.exists():
-                old = json.loads(self.saved.read_text())
-            else:
-                old = self.backend.read()
-                self.saved.write_text(json.dumps(old))
-            self.backend.disable(old)
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            print(f"[sleep] desktop: {e}")
-
-    def restore(self):
-        if not self.backend or not self.saved.exists():
-            return
-        try:
-            self.backend.restore(json.loads(self.saved.read_text()))
-            self.saved.unlink()
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            print(f"[sleep] desktop: {e}")
-
-
 class AutoSleep(QObject):
     """`sleep` puts the computer to sleep; `working` tells whether the launcher
     is downloading; `ignored` gives the processes whose sound does not count
@@ -249,6 +174,8 @@ class AutoSleep(QObject):
         self.sleep, self.working, self.ignored = sleep, working, ignored
         self.screensaver, self.show_screensaver = screensaver, show_screensaver
         self.desktop = DesktopSleep(state_dir)
+        self.lock = DesktopLock(state_dir)
+        self.lock.disable()
         self.minutes = 0
         self.desktop_off = False
         self.reason = None                      # what kept it awake last time
@@ -293,6 +220,9 @@ class AutoSleep(QObject):
             self.resumed.emit()
         if self._checking or not (self.minutes or self.screensaver()):
             return
+        seen = last_input()
+        if seen is None or time.monotonic() - seen < UNUSED_S:
+            return
         self._checking = True
         ignore = set(self.ignored())
         threading.Thread(target=lambda: self._checked.emit(busy_reason(ignore)), daemon=True).start()
@@ -317,3 +247,4 @@ class AutoSleep(QObject):
     def close(self):
         self._timer.stop()
         self.desktop.restore()
+        self.lock.restore()

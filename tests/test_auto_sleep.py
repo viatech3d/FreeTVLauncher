@@ -9,7 +9,7 @@ from unittest import mock
 
 from PyQt6.QtCore import QCoreApplication
 
-from modules import auto_sleep
+from modules import auto_sleep, desktop_settings
 
 LISTENER = Path(__file__).resolve().parent.parent / 'system' / 'bin' / 'freetvlauncher-home-listener.py'
 spec = importlib.util.spec_from_file_location('listener', LISTENER)
@@ -63,8 +63,31 @@ class ListenerTest(_Runtime):
 class SignalsTest(unittest.TestCase):
     def test_paused_and_ignored_streams_are_silence(self):
         with mock.patch.object(auto_sleep, '_run', return_value=STREAMS):
+            with mock.patch.object(auto_sleep, '_silent', return_value=False):
+                self.assertTrue(auto_sleep.sound_playing())
+                self.assertFalse(auto_sleep.sound_playing({100}))
+            with mock.patch.object(auto_sleep, '_silent', return_value=True) as silent:
+                self.assertFalse(auto_sleep.sound_playing())
+                silent.assert_called_once_with('1')
+        with mock.patch.object(auto_sleep, '_run', return_value=STREAMS.replace('Corked: no', 'Corked: no\n\tMute: yes')):
             self.assertTrue(auto_sleep.sound_playing())
-            self.assertFalse(auto_sleep.sound_playing({100}))
+
+    def listen(self, script):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp, 'parec')
+            fake.write_text('#!/bin/sh\n' + script)
+            fake.chmod(0o755)
+            with mock.patch.dict(os.environ, {'PATH': f'{tmp}:{os.environ["PATH"]}'}):
+                return auto_sleep._silent('7')
+
+    def test_silence_is_told_from_sound(self):
+        self.assertTrue(self.listen('exec cat /dev/zero'))
+        self.assertFalse(self.listen('exec yes'))
+        with mock.patch.object(auto_sleep, 'LISTEN_S', 0.1):
+            self.assertTrue(self.listen('exec sleep 5'))    # open, and nothing is sent
+        self.assertFalse(self.listen('exit 1'))             # cannot be told
+        with mock.patch.dict(os.environ, {'PATH': '/nowhere'}):
+            self.assertFalse(auto_sleep._silent('7'))
 
     def test_unknown_sound_counts_as_playing(self):
         with mock.patch.object(auto_sleep, '_run', side_effect=subprocess.TimeoutExpired('pactl', 3)):
@@ -190,6 +213,43 @@ class DesktopSleepTest(_Runtime):
         desktop.restore()
         self.assertEqual(values, {'a': '1', 'b': ''})
         self.assertFalse(desktop.saved.exists())
+
+
+class DesktopLockTest(_Runtime):
+    def plasma(self):
+        store = self.tmp / 'values'
+        store.mkdir()
+        for name, body in (('kreadconfig6', f'cat "{store}/$6" 2>/dev/null; true'),
+                           ('kwriteconfig6', f'if [ "$7" = --delete ]; then rm -f "{store}/$6"; else echo "$7" > "{store}/$6"; fi'),
+                           ('busctl', f'echo "$@" >> "{self.tmp}/calls"')):
+            f = self.tmp / name
+            f.write_text('#!/bin/sh\n' + body + '\n')
+            f.chmod(0o755)
+        env = mock.patch.dict(os.environ, {'XDG_CURRENT_DESKTOP': 'KDE', 'KDE_SESSION_VERSION': '6',
+                                           'PATH': f'{self.tmp}:{os.environ["PATH"]}'})
+        env.start()
+        self.addCleanup(env.stop)
+        return store
+
+    def test_never_asks_for_a_password_while_the_launcher_runs(self):
+        store = self.plasma()
+        (store / 'LockOnResume').write_text('true\n')
+        sleeper = auto_sleep.AutoSleep(None, self.tmp, lambda: None, lambda: False, lambda: [])
+        for key in ('Autolock', 'LockOnResume'):        # without the input service, and with auto sleep off
+            self.assertEqual((store / key).read_text(), 'false\n')
+        self.assertIn('org.kde.screensaver configure', (self.tmp / 'calls').read_text())
+        sleeper.close()
+        self.assertEqual([(f.name, f.read_text()) for f in store.iterdir()], [('LockOnResume', 'true\n')])
+
+    def test_gnome_keys_of_other_versions_are_left_out(self):
+        with mock.patch.object(desktop_settings, 'attempt', return_value='idle-activation-enabled\nlock-enabled\n'), \
+                mock.patch.object(desktop_settings.shutil, 'which', return_value='/usr/bin/gsettings'), \
+                mock.patch.object(desktop_settings, 'run', return_value='true\n') as run, \
+                mock.patch.dict(os.environ, {'XDG_CURRENT_DESKTOP': 'ubuntu:GNOME'}):
+            auto_sleep.DesktopLock(self.tmp).disable()
+        self.assertEqual([c.args[1:] for c in run.call_args_list],
+                         [('get', 'org.gnome.desktop.screensaver', 'lock-enabled'),
+                          ('set', 'org.gnome.desktop.screensaver', 'lock-enabled', 'false')])
 
 
 if __name__ == '__main__':

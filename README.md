@@ -167,7 +167,8 @@ The gear on the home screen opens the settings. `S` or Start opens the quick one
 ![System settings](screenshots/system.jpg)
 
 When nobody is using the TV, the screensaver starts and later the computer sleeps, never
-during playback (30 minutes by default, needs `--system`).
+during playback (30 minutes by default, needs `--system`). It wakes up in the launcher: the
+desktop's lock screen is off while the launcher runs, and as you had it when it closes.
 
 **On-screen keyboard**: hold Menu over an app. It works on X11 apps. For Wayland apps it
 needs Plasma, turned on in Remotes and accessories; Chromium based ones also need
