@@ -52,6 +52,8 @@ While locked, every 2 seconds the launcher (`modules/kiosk.py`):
   closes
 - keeps the KWin screen corners off. The previous values are saved in
   `screen_corners.json` and restored on unlock.
+- keeps every popup of Plasma off (`modules/system_osd.py`), and the volume and mute
+  indicators hidden even if ours cannot be shown above other apps
 
 While a password is asked for, the launcher ignores keyboard, mouse, gamepad and remote
 commands, but `freetvlauncher-ctl desktop` and, without parental control, Ctrl+Alt+Esc.

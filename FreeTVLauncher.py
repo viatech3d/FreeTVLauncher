@@ -58,7 +58,7 @@ from modules.background_manager import BackgroundManager
 from modules.video import VideoWallpaper
 from modules.covers import CoverSource
 from modules.parental import ParentalControl
-from modules.system_osd import VolumeOsdSwitch
+from modules.system_osd import ShellOsdSwitch, VolumeOsdSwitch
 from modules.auto_sleep import AutoSleep, DEFAULT as AUTO_SLEEP_DEFAULT
 from modules.cursor import CursorHider
 
@@ -266,6 +266,8 @@ class FreeTVLauncher(QMainWindow):
         # Our volume indicator instead of the desktop's
         self.system_osd = VolumeOsdSwitch(USER_DATA_DIR)
         self.system_osd.restore()          # left hidden by a crash
+        self.shell_osd = ShellOsdSwitch(USER_DATA_DIR)      # off under the kiosk lock
+        self.shell_osd.restore()
         self.cursor = CursorHider(USER_DATA_DIR)     # over other apps too
         self.cursor.start(self.config_data.get('cursor_hide_seconds', 3))
         self.volume_overlay = VolumeOverlay(self, Path(__file__).resolve().parent)   # above other apps
@@ -275,6 +277,8 @@ class FreeTVLauncher(QMainWindow):
         self.volume_watch = VolumeWatcher(self)
         self.volume_watch.changed.connect(self._on_volume_changed)
         self._sync_system_osd()
+        for delay in (10000, 60000):    # the session may still be starting
+            QTimer.singleShot(delay, self._refresh_system_osd)
 
         self.media = MediaWatcher(self)
         self.media.changed.connect(self._on_media)
@@ -1464,6 +1468,7 @@ class FreeTVLauncher(QMainWindow):
         locked = self.kiosk_locked
         kiosk.ask(locked)
         self.screen_corners.set(locked)
+        self._sync_system_osd()
         self.sync_panels()
         self._unfocused = self._unfocused + 1 if self._lost_focus() else 0
         if self._unfocused >= 2:
@@ -1826,12 +1831,23 @@ class FreeTVLauncher(QMainWindow):
     def _sync_system_osd(self):
         if not hasattr(self, 'system_osd') or self.system_osd.closed:
             return
-        # stays hidden behind apps only if the keys keep working without us
-        behind_apps = self.system_osd.keeps_keys and self.volume_overlay.available
-        if self.isActiveWindow() or behind_apps:
+        locked = self.kiosk_locked
+        if locked:
+            self.shell_osd.hide()
+        else:
+            self.shell_osd.restore()
+        # stays hidden behind apps only if the keys keep working without us;
+        # under the lock it does, with or without our indicator
+        keeps_keys = self.system_osd.keeps_keys
+        if self.isActiveWindow() or keeps_keys and (locked or self.volume_overlay.available):
             self.system_osd.hide()
         else:
             self.system_osd.restore()
+
+    def _refresh_system_osd(self):
+        if not self.system_osd.closed:
+            self.system_osd.refresh()
+            self.shell_osd.refresh()
 
     # ================================================================== sleep timer
     def set_sleep_timer(self, minutes):
@@ -1986,6 +2002,7 @@ class FreeTVLauncher(QMainWindow):
             print(f"cleanup cursor: {e}")
         try:
             self.system_osd.close()
+            self.shell_osd.close()
         except Exception as e:
             print(f"cleanup system_osd: {e}")
         for name in ('media', 'volume_watch', 'volume_overlay', 'splash_overlay'):

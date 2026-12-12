@@ -1,8 +1,9 @@
 """
 Replaces the desktop's volume indicator with ours.
 
-  KDE Plasma               - turns its indicator off; Plasma still changes the volume,
-                             so ours can also be shown above other apps
+  KDE Plasma               - turns its volume and mute indicators off; Plasma still
+                             changes the volume, so ours can also be shown above other
+                             apps. Under the kiosk lock every popup of the shell is off
   GNOME, Cinnamon, MATE    - releases the volume shortcuts, so the keys reach the launcher;
                              only while it is in front
   anything else            - nothing is changed and hide() returns False
@@ -22,7 +23,8 @@ def _run(*cmd):
 
 class _Plasma:
     keeps_keys = True
-    KEY = ('--file', 'plasmaparc', '--group', 'General', '--key', 'VolumeOsd')
+    # name it is saved as: (file, group, key)
+    KEYS = {name: ('plasmaparc', 'General', name) for name in ('VolumeOsd', 'MuteOsd')}
 
     def __init__(self):
         v = os.environ.get('KDE_SESSION_VERSION', '6')
@@ -32,15 +34,27 @@ class _Plasma:
     def available(self):
         return bool(self.reader and self.writer)
 
+    def _args(self, name):
+        file, group, key = self.KEYS[name]
+        return '--file', file, '--group', group, '--key', key
+
     def read(self):
-        return {'VolumeOsd': _run(self.reader, *self.KEY)}
+        return {name: _run(self.reader, *self._args(name)) for name in self.KEYS}
 
     def hide(self, old):
-        _run(self.writer, '--notify', *self.KEY, '--type', 'bool', 'false')
+        for name in self.KEYS:
+            _run(self.writer, '--notify', *self._args(name), '--type', 'bool', 'false')
 
     def restore(self, old):
-        value = old.get('VolumeOsd')
-        _run(self.writer, '--notify', *self.KEY, *(('--type', 'bool', value) if value else ('--delete',)))
+        for name in self.KEYS:
+            value = old.get(name)
+            _run(self.writer, '--notify', *self._args(name),
+                 *(('--type', 'bool', value) if value else ('--delete',)))
+
+
+class _PlasmaShell(_Plasma):
+    """plasmashell draws no popup at all, whoever asks for it."""
+    KEYS = {'Enabled': ('plasmarc', 'OSD', 'Enabled')}
 
 
 class _GSettings:
@@ -73,8 +87,12 @@ class _GSettings:
             _run('gsettings', 'set', self.schema, key, value)
 
 
+def _desktops():
+    return os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+
+
 def _backend():
-    desktops = os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+    desktops = _desktops()
     for name, make in (
             ('KDE', _Plasma),
             ('X-CINNAMON', lambda: _GSettings('org.cinnamon.desktop.keybindings.media-keys')),
@@ -87,11 +105,16 @@ def _backend():
 
 
 class VolumeOsdSwitch:
+    SAVED = 'volume_osd.json'
+
     def __init__(self, state_dir):
-        self.saved = Path(state_dir) / 'volume_osd.json'
+        self.saved = Path(state_dir) / self.SAVED
         self.hidden = False
         self.closed = False
-        self.backend = _backend()
+        self.backend = self._make_backend()
+
+    def _make_backend(self):
+        return _backend()
 
     @property
     def keeps_keys(self):
@@ -102,16 +125,28 @@ class VolumeOsdSwitch:
         if not self.backend or self.hidden:
             return self.hidden
         try:
-            if self.saved.exists():
-                old = json.loads(self.saved.read_text())
-            else:
-                old = self.backend.read()
+            saved = json.loads(self.saved.read_text()) if self.saved.exists() else {}
+            old = self.backend.read()
+            old.update(saved)       # what was already changed is not the previous value
+            if old != saved:
                 self.saved.write_text(json.dumps(old))
             self.backend.hide(old)
             self.hidden = True
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             print(f"[osd] hide: {e}")
         return self.hidden
+
+    def refresh(self):
+        """Sends the change again: a desktop that was still starting may have missed it,
+        and an unchanged value is not announced."""
+        if not self.hidden:
+            return
+        try:
+            old = json.loads(self.saved.read_text())
+            self.backend.restore(old)
+            self.backend.hide(old)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"[osd] refresh: {e}")
 
     def close(self):
         """Restores for good: the launcher is quitting."""
@@ -127,3 +162,12 @@ class VolumeOsdSwitch:
             self.hidden = False
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             print(f"[osd] restore: {e}")
+
+
+class ShellOsdSwitch(VolumeOsdSwitch):
+    """Every popup of the desktop, for the kiosk lock. Plasma only."""
+    SAVED = 'shell_osd.json'
+
+    def _make_backend(self):
+        backend = _PlasmaShell() if 'KDE' in _desktops() else None
+        return backend if backend and backend.available() else None
