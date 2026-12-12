@@ -9,12 +9,16 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QRectF
 from PyQt6.QtGui import (QColor, QPainter, QPainterPath, QPixmap, QLinearGradient,
-                         QFont, QImageReader)
+                         QFont, QImage, QImageReader)
 
+from modules import cards
 from modules.atv import theme, games_look
 
 # own banners and the generated ones; not part of the repository
 ART_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'art'
+
+# stands for the path of a card, which is not a file
+CARD = 'card:'
 
 IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff', '.svg', '.xpm', '.ico'}
 
@@ -39,9 +43,13 @@ class ArtCache:
         self._cache.clear()
 
     def art_path(self, app):
-        """The configured 'icon' image, else tiles/<SafeName>.<ext> (downloaded covers).
-        The launcher's own tiles only take an image the user picked."""
+        """The launcher's own card, else the configured 'icon' image, else
+        tiles/<SafeName>.<ext> (downloaded covers). The launcher's own tiles only
+        take an image the user picked. A card stands in for a downloaded cover,
+        but not for an image the user picked."""
         icon = str(app.get('icon') or '')
+        if cards.has(app) and not (icon and not self._in_tiles(icon)):
+            return CARD + cards.app_id(app)
         if icon and Path(icon).suffix.lower() in IMAGE_EXT and Path(icon).is_file():
             return icon
         if self.tiles_dir and not app.get('builtin'):
@@ -52,8 +60,16 @@ class ArtCache:
                     return str(p)
         return None
 
+    def _in_tiles(self, path):
+        """Whether an image file is one of the downloaded covers or the launcher's own art."""
+        return Path(path).parent in (self.tiles_dir, ART_DIR)
+
     def _load(self, path):
         pm = self._src.get(path)
+        if pm is None and path.startswith(CARD):
+            data = cards.card({'path': path[len(CARD):]})
+            img = QImage.fromData(data) if data else QImage()
+            pm = self._src[path] = QPixmap.fromImage(img) if not img.isNull() else QPixmap()
         if pm is None:
             reader = QImageReader(path)
             reader.setAutoTransform(True)
