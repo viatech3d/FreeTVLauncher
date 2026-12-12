@@ -1,6 +1,6 @@
 {
-  "version": "1.3.5",
-  "date": "2026-12-11",
+  "version": "1.3.6",
+  "date": "2026-12-12",
   "repo": "viatech3d/FreeTVLauncher",
-  "notes": "Integration with SteamGridBD"
+  "notes": "Many fixes"
 }
