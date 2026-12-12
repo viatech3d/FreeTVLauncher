@@ -3,12 +3,12 @@ import os
 import time
 from pathlib import Path
 
-from modules.games import identify
+from modules.games import discs, identify
 from modules.games.emulators import EMULATORS
 
 ROOT_NAMES = ('Games', 'games', 'Juegos', 'juegos', 'Jeux', 'Spiele', 'Giochi', 'ROMs', 'roms', 'Roms', 'Emulation',
               'emulation', 'Emulators', 'Downloads', 'Documents', 'Desktop', 'Public')
-GENERIC = ('.iso', '.bin', '.img', '.mdf', '.gz', '.cue', '.zip', '.7z')       # many things use these
+GENERIC = ('.iso', '.bin', '.img', '.mdf', '.mds', '.ccd', '.gz', '.cue', '.zip', '.7z')       # many things use these
 LIMIT_S = 10
 DEPTH = 5
 
@@ -53,7 +53,7 @@ def _which(path):
     """The emulator a file belongs to, if the disc or the folder names say so."""
     suffix = path.suffix.lower()
     options = [e for e in EMULATORS.values() if suffix in e.extensions]
-    kind = identify.sniff(path).get('platform') if suffix in ('.iso', '.gcm', '.cue', '.bin', '.img') else None
+    kind = identify.sniff(path).get('platform') if suffix in ('.gcm',) + discs.IMAGES + discs.SHEETS else None
     if kind:
         options = [e for e in options if kind in e.accepts]
     if len(options) == 1 and (suffix not in GENERIC or kind):

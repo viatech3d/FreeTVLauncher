@@ -1,9 +1,9 @@
 """A look at a game file before starting it: an emulator given a broken one stops at a
 box of its own, or at the console's start screen."""
-import re
 from pathlib import Path
 
-from modules.games.identify import GC_MAGIC, WII_MAGIC
+from modules.games import discs
+from modules.games.identify import GC_MAGIC, WII_MAGIC, sniff
 
 # what each kind of file starts with
 STARTS = {
@@ -25,8 +25,11 @@ def problem(path, emu_id):
         if path.stat().st_size == 0:
             return ('Damaged or unsupported file', None)
         suffix = path.suffix.lower()
-        if suffix in ('.cue', '.gdi', '.m3u'):
+        if suffix == '.m3u' or suffix in discs.SHEETS:
             return _parts(path, suffix, emu_id)
+        files = discs.tracks(path) if suffix in discs.IMAGES else []
+        if files and files[0][0] > 1 and not sniff(path):
+            return ('Missing file: {0}', f'{discs.track(path)[0]} (Track 1)'.strip())
         with open(path, 'rb') as f:
             head = f.read(32)
             if suffix in STARTS:
@@ -47,24 +50,17 @@ def problem(path, emu_id):
 
 def _parts(path, suffix, emu_id):
     """A list of files: every one of them must be there."""
-    lines = path.read_text(encoding='utf-8', errors='replace').lstrip('﻿').splitlines()
-    if suffix == '.cue':
-        found = (re.match(r'\s*FILE\s+(?:"([^"]+)"|(\S+))', line, re.I) for line in lines)
-        names = [m.group(1) or m.group(2) for m in found if m]
-    elif suffix == '.gdi':
-        found = (re.match(r'\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(\S+))', line) for line in lines[1:])
-        names = [m.group(1) or m.group(2) for m in found if m]
+    if suffix == '.m3u':
+        names = [line.strip() for line in discs.read_text(path).splitlines() if line.strip() and not line.startswith('#')]
     else:
-        names = [line.strip() for line in lines if line.strip() and not line.startswith('#')]
+        names = discs.names(path)
     if not names:
         return ('Damaged or unsupported file', None)
     for name in names:
-        part = path.parent / name.replace('\\', '/')
-        if not part.is_file():
-            near = part.parent.is_dir() and any(f.name.lower() == part.name.lower() for f in part.parent.iterdir())
-            if not near:
-                return ('Missing file: {0}', part.name)
-        elif suffix == '.m3u':
+        part = discs.find(path, name)
+        if not part:
+            return ('Missing file: {0}', Path(name.replace('\\', '/')).name)
+        if suffix == '.m3u':
             wrong = problem(part, emu_id)
             if wrong:
                 return wrong

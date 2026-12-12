@@ -4,6 +4,9 @@ import struct
 import zlib
 from pathlib import Path
 
+from modules.games import discs
+
+_SEGA = b'SEGA SEGAKATANA'
 GC_MAGIC, WII_MAGIC = 0xC2339F3D, 0x5D1C9EA3
 _TAG = re.compile(r'\s*[\(\[][^\)\]]*[\)\]]')
 _DISC = re.compile(r'\((dis[ck] \d+)\)', re.I)
@@ -34,9 +37,10 @@ def sniff(path):
     path = Path(path)
     suffix = path.suffix.lower()
     try:
-        if suffix == '.cue':
-            first = re.search(r'FILE\s+"?([^"\r\n]+?)"?\s+(?:BINARY|WAVE|MOTOROLA)', path.read_text(errors='replace'))
-            return sniff(path.parent / first.group(1)) if first else {}
+        if suffix in discs.SHEETS:
+            # a Dreamcast disc says what it is in its third track
+            parts = (discs.find(path, name) for name in discs.names(path)[:3])
+            return next((info for info in (sniff(f) for f in parts if f and f.suffix.lower() not in discs.SHEETS) if info), {})
         if suffix == '.m3u':
             first = next((line.strip() for line in path.read_text(errors='replace').splitlines()
                           if line.strip() and not line.startswith('#')), '')
@@ -49,10 +53,10 @@ def sniff(path):
         if suffix == '.pbp':
             with open(path, 'rb') as f:
                 return _pbp(f)
-        if suffix in ('.iso', '.gcm', '.bin', '.img', '.mdf'):
+        if suffix in discs.IMAGES + ('.gcm',):
             with open(path, 'rb') as f:
                 head = f.read(0x60)
-                return _nintendo(head) or _sony(f)
+                return _nintendo(head) or _dreamcast(head) or _sony(f)
     except (OSError, ValueError, IndexError, struct.error, zlib.error):
         pass
     return {}
@@ -67,6 +71,10 @@ def _nintendo(head):
         return {}
     return {'platform': 'gc' if gc == GC_MAGIC else 'wii', 'id': head[:6].decode('ascii', 'replace'),
             'name': head[0x20:0x60].split(b'\0')[0].decode('latin-1').strip()}
+
+
+def _dreamcast(head):
+    return {'platform': 'dc'} if head.startswith(_SEGA) or head.startswith(_SEGA, 16) else {}
 
 
 def _at(offset):

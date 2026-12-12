@@ -4,7 +4,7 @@ import shlex
 import shutil
 from pathlib import Path
 
-from modules.games import bios, check, controllers, detect, inifile
+from modules.games import bios, check, controllers, detect, discs, inifile
 from modules.games.emulators import EMULATORS
 
 
@@ -90,13 +90,17 @@ def plan(game, store, resume=None):
             inifile.update(emu.ini_path(found.sandboxed) if name == emu.ini else files / name, vals)
     except OSError:
         raise LaunchError('Could not set up {0}', emu.name)
+    try:
+        disc, disc_folders = discs.playable(path, emu, store.dir / 'games' / 'discs')
+    except OSError:
+        raise LaunchError('Could not set up {0}', emu.name)
     mappings = ''
     if pads and (emu.own_menu or emu.needs_mappings):
         # one with a menu of its own does not get the buttons that open it
         mappings = '\n'.join(controllers.sdl_mappings() if emu.own_menu else controllers.sdl_mappings(drop=()))
     argv = list(found.argv)
     if found.sandboxed:
-        folders = {str(path.parent)}
+        folders = {str(path.parent)} | disc_folders
         folder = store.setting(emu.id, 'bios')
         if folder:
             folders.add(str(folder))
@@ -114,7 +118,7 @@ def plan(game, store, resume=None):
     slot = resume[0] if resume else store.slot(game['path'])
     extra = (storage['args'] + (emu.controller_args(pads, opts) if pads else []) + emu.slot_args(slot)
              + emu.resume_args(resume))
-    return argv + emu.command(emu.args(str(path), values), extra)
+    return argv + emu.command(emu.args(str(disc), values), extra)
 
 
 def entry(game, store, cover=None, resume=None):

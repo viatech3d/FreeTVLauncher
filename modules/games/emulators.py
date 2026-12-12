@@ -62,6 +62,7 @@ class Emulator:
     name = ''
     platform = ''
     extensions = ()
+    sure_extensions = ()            # of those, the ones listed only if the disc itself says its console
     flatpak = ''
     flatpak_command = None
     binaries = ()
@@ -316,7 +317,7 @@ class Dolphin(Emulator):
 class Flycast(Emulator):
     id, name, platform = 'flycast', 'Flycast', 'Dreamcast'
     photo = '9f005ed7-b5a3-4ffb-bd2b-1fe0c0e14104'
-    extensions = ('.chd', '.gdi', '.cdi')
+    extensions = ('.chd', '.gdi', '.cdi', '.cue')
     flatpak = 'org.flycast.Flycast'
     binaries = ('flycast',)
     appimage = 'flycast'
@@ -487,7 +488,8 @@ class _Sony(Emulator):
 class Pcsx2(_Sony):
     id, name, platform = 'pcsx2', 'PCSX2', 'PlayStation 2'
     photo = 'ea11e7a1-0dfb-4993-9adb-b7bed2ca2d5e'
-    extensions = ('.iso', '.chd', '.cso', '.zso', '.gz', '.isz')
+    extensions = ('.iso', '.chd', '.cso', '.zso', '.gz', '.isz', '.bin', '.img', '.mdf')
+    sure_extensions = ('.bin', '.img', '.mdf')      # its CDs: the same kinds a PlayStation has
     flatpak = 'net.pcsx2.PCSX2'
     flatpak_command = 'pcsx2-qt'
     binaries = ('pcsx2-qt', 'pcsx2')
@@ -569,7 +571,7 @@ class Pcsx2(_Sony):
 class DuckStation(_Sony):
     id, name, platform = 'duckstation', 'DuckStation', 'PlayStation'
     photo = '81a2035d-e330-4603-8f82-8c84bb0b179c'
-    extensions = ('.cue', '.chd', '.pbp', '.m3u', '.iso', '.img', '.mdf', '.ecm', '.bin')
+    extensions = ('.cue', '.ccd', '.mds', '.chd', '.pbp', '.m3u', '.iso', '.img', '.mdf', '.ecm', '.bin')
     flatpak = 'org.duckstation.DuckStation'
     binaries = ('duckstation-qt', 'duckstation')
     appimage = 'duckstation'

@@ -23,6 +23,7 @@ On Wii only GameCube controllers are set up, not Wii Remotes.
 |---------|--------------------|-------|
 | Detection | Only installed emulators show: flatpak, system package, AppImage or a chosen program | `detect.py` |
 | Library | Games in `roms/<system>/` and added folders, subfolders included. Extra discs are hidden | `library.py`, `identify.py` |
+| One game per disc | A disc in several files is one entry: tracks, `.cue`, `.gdi`, `.ccd`, `.mds`. A missing or wrong `.cue` is made in the user's config, never beside the game | `discs.py` |
 | Lists | All, Recent, Favorites and one per console. LT and RT jump by letter | `modules/atv/games.py` |
 | Covers | Image beside the game, else downloaded. Search by name, or pick a file | `covers.py`, `modules/atv/cover_picker.py` |
 | Start | Full screen, no emulator windows, menus or questions | `launch.py`, `emulators.py` |
@@ -74,6 +75,7 @@ Attributes:
 | `players` | Controller ports of the console that the emulator handles |
 | `cover_size` | Width and height of a cover in its list |
 | `extensions` | Game files it opens |
+| `sure_extensions` | Of those, the ones other consoles have too: listed only if the disc says its console |
 | `systems` | Folder names under `roms/` |
 | `accepts`, `folder_hints` | Disc kinds from `identify.sniff`, words in folder names |
 | `flatpak`, `flatpak_command`, `binaries`, `appimage` | How to find and run it |

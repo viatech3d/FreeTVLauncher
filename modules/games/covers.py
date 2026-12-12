@@ -8,7 +8,7 @@ from urllib.parse import quote, urljoin
 
 import requests
 
-from modules.games import identify
+from modules.games import discs, identify
 
 SIDE_NAMES = ('cover', 'folder', 'boxart', 'front')
 IMAGES = ('.png', '.jpg', '.jpeg', '.webp')
@@ -102,10 +102,11 @@ class Covers:
             if f.is_file():
                 return str(f)
         path = Path(game['path'])
-        for ext in IMAGES:
-            side = path.with_suffix(ext)
-            if side.is_file():
-                return str(side)
+        for name in dict.fromkeys((path.stem, discs.track(path)[0])):       # 'Game (Track 1)', 'Game'
+            for ext in IMAGES:
+                side = path.parent / f'{name}{ext}'
+                if name and side.is_file():
+                    return str(side)
         if game.get('solo'):
             for name in SIDE_NAMES:
                 for ext in IMAGES:

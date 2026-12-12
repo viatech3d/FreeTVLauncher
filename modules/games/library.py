@@ -5,7 +5,7 @@ import threading
 import unicodedata
 from pathlib import Path
 
-from modules.games import detect, identify
+from modules.games import detect, discs, identify
 from modules.games.emulators import EMULATORS
 
 MAX_FILES = 60000
@@ -41,22 +41,21 @@ def _walk(root, recursive):
 def scan(emu, paths, known=None):
     """[game] for one emulator. paths: [(folder, recursive)]; known: earlier results by path."""
     known = known or {}
-    files = {}
+    files, seen = {}, {}
     for root, recursive in paths:
         for f in _walk(root, recursive):
+            if f.suffix.lower() in emu.extensions + discs.SHEETS:
+                seen[os.path.realpath(f)] = f
             if f.suffix.lower() in emu.extensions:
                 files[os.path.realpath(f)] = f
-    hidden = set()                 # discs that belong to another entry
+    # tracks and discs that belong to another entry
+    hidden = discs.extra(list(seen.values()), emu.extensions, lambda f: bool(identify.sniff(f)))
     for f in files.values():
         suffix = f.suffix.lower()
         try:
             if suffix == '.m3u':
                 lines = f.read_text(errors='replace').splitlines()
                 hidden |= {os.path.realpath(f.parent / l.strip()) for l in lines if l.strip() and not l.startswith('#')}
-            elif suffix == '.cue':
-                for name in re.findall(r'FILE\s+"?([^"\r\n]+?)"?\s+(?:BINARY|WAVE|MOTOROLA)',
-                                       f.read_text(errors='replace')):
-                    hidden.add(os.path.realpath(f.parent / name))
         except OSError:
             pass
     out = []
@@ -71,10 +70,15 @@ def scan(emu, paths, known=None):
             continue
         stamp = [st.st_mtime_ns, st.st_size]
         old = known.get(str(f))
-        info = old['info'] if old and old.get('stamp') == stamp else identify.sniff(f)
+        info = old['info'] if old and old.get('stamp') == stamp and (
+            old['info'] or f.suffix.lower() not in discs.SHEETS) else identify.sniff(f)
         if info.get('platform') and emu.accepts and info['platform'] not in emu.accepts:
             continue
-        stem = f.parent.name if f.stem.lower() in ('game', 'disc1', 'disc', 'default') else f.stem
+        if f.suffix.lower() in emu.sure_extensions and not info.get('platform'):
+            continue
+        stem = discs.track(f)[0]
+        if stem.lower() in ('', 'game', 'disc1', 'disc', 'default'):
+            stem = f.parent.name
         title = identify.title_of(info['name']) if info.get('name') else identify.title_of(stem)
         out.append({'emu': emu.id, 'path': str(f), 'title': title, 'raw': stem,
                     'id': info.get('id', ''), 'region': identify.region_of(f.stem), 'platform': emu.platform,
