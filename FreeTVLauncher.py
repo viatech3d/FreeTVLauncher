@@ -106,6 +106,7 @@ VERSION = updater.current()
 SPLASH_TIMEOUT_MS = 40000
 SETTLE_MS = 1500            # for the app to draw once its window is up
 FOCUS_GRACE_TICKS = 8       # x 500 ms: a loading window may close before the next one
+BACK_GUARD_S = 15            # after desktop mode: the focus is taken back at once
 DESKTOP_GRACE_S = 2          # before the focus can end desktop mode
 FOCUS_S = 0.6               # for a game to have the focus back, before pressing its keys
 SAVE_END_S = 6              # what a game may take to finish writing a state before it is closed
@@ -188,6 +189,7 @@ class FreeTVLauncher(QMainWindow):
         self.screen_corners = kiosk.ScreenCorners(USER_DATA_DIR)
         self._panels_hidden = None      # not known: the launcher before this one may have left them hidden
         self._unfocused = 0                # ticks without the focus while locked
+        self._back_since = None            # when desktop mode ended
         self.session_ending = False
         self.recents = list(self.config_data.get('recents', []))
         self.steamgriddb_api_key = builtin_key.steamgriddb()
@@ -1463,14 +1465,28 @@ class FreeTVLauncher(QMainWindow):
         kiosk.ask(locked)
         self.screen_corners.set(locked)
         self.sync_panels()
-        # something else took the screen with no app open: take it back
-        lost = (locked and not self.running and self.inputs_enabled and not self.isActiveWindow()
+        self._unfocused = self._unfocused + 1 if self._lost_focus() else 0
+        if self._unfocused >= 2:
+            self._take_focus_back()
+
+    def _lost_focus(self):
+        """Something else took the screen with no app open."""
+        return (self.kiosk_locked and not self.running and self.inputs_enabled and not self.isActiveWindow()
                 and not (SelfUpdate.installing or self.splash.active or QApplication.activeModalWidget())
                 and not kiosk.password_prompt())
-        self._unfocused = self._unfocused + 1 if lost else 0
-        if self._unfocused >= 2:
-            self._unfocused = 0
-            window.bring_back(self)
+
+    def _take_focus_back(self):
+        self._unfocused = 0
+        window.bring_back(self)
+        app_window.raise_launcher()
+
+    def _guard_focus(self):
+        """The keyboard cannot be locked while a key is held: right after desktop mode, an
+        Alt+Tab with Alt still down gets through. What it brought does not stay."""
+        if self._back_since is None or time.monotonic() - self._back_since > BACK_GUARD_S:
+            return
+        if self._lost_focus():
+            self._take_focus_back()
 
     def sync_panels(self):
         """The desktop's panels are only for desktop mode. Without the lock the user may
@@ -1557,6 +1573,8 @@ class FreeTVLauncher(QMainWindow):
             self.focus_check_timer.stop()
         self._restore_launcher()
         self.home.go_home()
+        self._back_since = time.monotonic()
+        QTimer.singleShot(150, self._guard_focus)       # it may have been lost already
 
     @staticmethod
     def _desktop_flag():
@@ -1697,9 +1715,13 @@ class FreeTVLauncher(QMainWindow):
                     self.games.setFocus()
                 else:
                     self.home.setFocus()
+                if self.desktop_open:           # back from the desktop: lock without delay
+                    QTimer.singleShot(0, self.check_window_focus)
             elif self.splash.active:
                 # the launched app's window took the focus
                 QTimer.singleShot(200, self._finish_launch)
+            elif self._back_since is not None:
+                QTimer.singleShot(150, self._guard_focus)
             self._sync_system_osd()
             self._write_state()
         elif ev.type() == QEvent.Type.WindowStateChange:

@@ -32,6 +32,17 @@ for (let i = stack.length - 1; i >= 0; i--) {
     }
 }
 """
+BACK_NAME = 'freetvlauncher-back'
+BACK_JS = """
+for (const w of (workspace.windowList ? workspace.windowList() : workspace.clientList()))
+    if (w.normalWindow && w.caption === "FreeTVLauncher") {
+        w.minimized = false;
+        if (workspace.activeWindow !== undefined)
+            workspace.activeWindow = w;
+        else
+            workspace.activeClient = w;
+    }
+"""
 PANELS_SCRIPT = SCRIPT.with_name('app_panels.js')
 PANELS_NAME = 'freetvlauncher-panels'
 # undoes app_panels.js: the panels it hid are the transparent ones
@@ -130,6 +141,13 @@ def raise_app(pids, names):
     path = _runtime() / 'freetvlauncher-raise.js'
     path.write_text(RAISE_JS % (json.dumps(list(pids)), json.dumps(list(names))), encoding='utf-8')
     return _run_script(path, RAISE_NAME)
+
+
+def raise_launcher():
+    """Focus the launcher. KWin may ignore a window that asks for the focus itself."""
+    path = _runtime() / 'freetvlauncher-back.js'
+    path.write_text(BACK_JS, encoding='utf-8')
+    return _run_script(path, BACK_NAME)
 
 
 def show_desktop():

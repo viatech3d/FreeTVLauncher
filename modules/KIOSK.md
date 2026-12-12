@@ -56,6 +56,10 @@ While locked, every 2 seconds the launcher (`modules/kiosk.py`):
 While a password is asked for, the launcher ignores keyboard, mouse, gamepad and remote
 commands, but `freetvlauncher-ctl desktop` and, without parental control, Ctrl+Alt+Esc.
 
+The keyboard is not locked while a key is held, so an Alt+Tab repeated without letting go
+of Alt still works right after desktop mode. For 15 seconds the launcher takes the focus
+back at once (`_guard_focus`), on KDE with a KWin script.
+
 It also ignores close requests from the window manager.
 
 The panels of the desktop (taskbar) are only seen in desktop mode. On KDE, a KWin script
