@@ -24,6 +24,7 @@
 | `system` | System services need installing | `install_system` |
 | `keylock` | The keyboard cannot be locked | `install_system` |
 | `bios-<emulator>` | A BIOS is missing, or its download failed | `bios` |
+| `cast` | A phone sent a YouTube video and the app is missing | |
 | `game:<path>` | A game did not start | `game` |
 
 Stored in `~/.config/FreeTVLauncher/notifications.json`, 30 at most.

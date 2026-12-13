@@ -80,10 +80,15 @@ class LaunchSplash(QWidget):
         p.setFont(font(s(34), QFont.Weight.Medium))
         p.drawText(QRectF(0, r.bottom() + s(36), self.width(), s(48)), Qt.AlignmentFlag.AlignCenter,
                    self.app.get('name', ''))
+        if self.app.get('note'):
+            p.setPen(theme.TEXT_2)
+            p.setFont(font(s(22)))
+            p.drawText(QRectF(0, r.bottom() + s(80), self.width(), s(32)), Qt.AlignmentFlag.AlignCenter,
+                       self.app['note'])
         # Material indeterminate spinner
         t = time.monotonic() - self._t0
         d = s(56)
-        sr = QRectF((self.width() - d) / 2, r.bottom() + s(120), d, d)
+        sr = QRectF((self.width() - d) / 2, r.bottom() + s(144 if self.app.get('note') else 120), d, d)
         p.setPen(QPen(theme.ACCENT, s(5), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         start = int((t * 360 * 1.1) % 360 * 16)
         span = int((60 + 200 * abs(((t * 0.8) % 2) - 1)) * 16)

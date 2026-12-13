@@ -80,6 +80,7 @@ class YouTubeTest(unittest.TestCase):
     def test_a_video_opens_however_the_app_was_installed(self):
         L = mock.MagicMock()
         L.youtube_app = lambda: Launcher.youtube_app(L)
+        L.youtube_command = Launcher.youtube_command
         L.apps = []
         L.is_running.return_value = False
         L._when_online = lambda name, go: go()

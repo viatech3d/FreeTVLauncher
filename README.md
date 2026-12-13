@@ -19,6 +19,7 @@ If you enjoy this project, you can support it on
 - [Home screen](#home-screen)
 - [Store](#store)
 - [YouTube](#youtube)
+- [Cast from the phone](#cast-from-the-phone)
 - [Settings](#settings)
 - [Notifications](#notifications)
 - [Parental control](#parental-control)
@@ -36,6 +37,7 @@ If you enjoy this project, you can support it on
 - Home screen with app rows, search and an app picker (`.desktop`, Flatpak, Snap)
 - Store with apps from Flathub, installed without a password
 - YouTube recommendations and subscriptions on the home screen
+- Cast from the phone: YouTube, and videos, photos and music over DLNA
 - Several apps open at once, as on a TV
 - Wallpaper and screensaver: color, photos, online photos or video
 - Network, Bluetooth, sound, display and update settings, all from the remote
@@ -158,6 +160,26 @@ OK on an app to install, open or remove it.
 The home screen then shows your recommendations and subscriptions. Turn the rows off in
 Settings > YouTube.
 
+## Cast from the phone
+
+Send videos to the TV, with the phone as the remote. It is off until you turn it on in
+**Settings > Cast from the phone**. The phone and the TV have to be on the same network.
+
+| What | How |
+|---|---|
+| YouTube | Needs the **YouTube** app of the store. In the YouTube app of the phone, tap the cast icon and choose the TV |
+| Videos, photos and music | With an app that sends by DLNA, such as BubbleUPnP or Web Video Caster |
+
+- Home closes what came from the phone. An app that was open stays paused behind.
+- For videos, photos and music: OK pauses, Left and Right jump 10 seconds, Back closes.
+- While YouTube is open, the phone may list the TV twice. The second one is YouTube's own app:
+  it can be turned off there, in Device discoverability.
+- If the computer has a firewall on, the same page has a button to let phones through. To undo
+  it: `sudo system/cast-firewall.sh remove`.
+
+It is not a Chromecast: Netflix, Disney+, Chrome tabs and the screen of the phone only go to
+devices certified by Google.
+
 ## Settings
 
 The gear on the home screen opens the settings. `S` or Start opens the quick ones.
@@ -170,6 +192,7 @@ The gear on the home screen opens the settings. `S` or Start opens the quick one
 |---|---|
 | Network & Internet | Wi-Fi and cable |
 | YouTube | Home screen rows |
+| Cast from the phone | What phones can send, name of the TV |
 | Apps | Add, edit and remove apps, categories, covers |
 | Home screen | Rows, clock, sounds |
 | Wallpaper | Color, photo, slideshow, online photos, video |
@@ -254,6 +277,8 @@ The images are drawn by `scripts/make-boot-splash.py`.
 | The keyboard does nothing | `systemctl --user stop freetvlauncher` over SSH, or restart the computer |
 | Home and Menu buttons do nothing | `./scripts/install.sh --system` |
 | Shortcuts are not blocked | `./scripts/install.sh --system`, and check Settings > System > Lock keyboard shortcuts |
+| The phone does not find the TV | Same network? Guest Wi-Fi and "client isolation" of the router keep them apart. On the TV: Settings > Cast from the phone |
+| The TV is found but nothing opens | Let it through the firewall, in the same page |
 | The store is empty | Check the network, and that `flatpak` is installed |
 
 Log: `journalctl --user -u freetvlauncher`
@@ -296,6 +321,8 @@ Settings stay in `~/.config/FreeTVLauncher/`.
 - The YouTube rows read the session VacuumTube stores locally and send it only to Google.
 - Cover search sends the name of the app to SteamGridDB.
   They use an unofficial API and can be turned off.
+- With Cast from the phone on, any device of your home network can send to the TV. It opens
+  TCP port 48010 and answers on UDP 1900, only to private addresses. Off by default.
 - `--system` installs a service that reads the remote and the keyboard. It stores and
   sends nothing.
 - It also installs a polkit rule that lets your user start the system upgrade without a

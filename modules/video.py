@@ -94,7 +94,7 @@ def _get_proc_address(_, name):
     return int(context.getProcAddress(QByteArray(name))) if context else 0
 
 
-class _Surface(QOpenGLWidget):
+class Surface(QOpenGLWidget):
     frame_ready = pyqtSignal()      # emitted from mpv's thread
     failed = pyqtSignal()
 
@@ -256,7 +256,7 @@ class VideoWallpaper:
             self.player = mpv.MPV(vo='libmpv', hwdec='auto-safe', loop_file='inf', panscan=1.0,
                                   mute=self.muted, volume=self.volume, osc=False, ytdl=False,
                                   input_default_bindings=False)
-            self.surface = _Surface(self.player, self.parent)
+            self.surface = Surface(self.player, self.parent)
             self.surface.failed.connect(self._on_render_failed, Qt.ConnectionType.QueuedConnection)
             self.resize_to_parent()
             self.surface.lower()

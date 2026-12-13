@@ -26,7 +26,7 @@ from modules.atv.services import Volume
 from modules.keyboard import setup as keyboard
 from modules.atv import system_settings as sysset
 from modules.atv.home import spanish_date
-from modules.atv import installed_apps
+from modules.atv import cast_settings, installed_apps
 from modules.atv.games_settings import LAYOUT_NAMES, layout_page
 from modules.atv.art import IMAGE_EXT, ART_DIR
 
@@ -112,6 +112,8 @@ def root(L):
         Item('page', tr('Network & Internet'), network_summary(), icon='wifi', page=lambda: network_page(L)),
         Item('page', 'YouTube', tr('Recommendations and subscriptions on Home'), icon='smart_display',
              page=lambda: youtube_page(L)),
+        Item('page', tr('Cast from the phone'), lambda: cast_settings.summary(L), icon='cast',
+             page=lambda: cast_settings.cast_page(L)),
         Item('page', tr('Apps'), tr('{0} on the home screen').format(len(L.apps)), icon='apps', page=lambda: apps_page(L)),
         Item('page', tr('Home screen'), tr('Rows, clock, sounds'), icon='home', page=lambda: home_prefs_page(L)),
         Item('page', tr('Wallpaper'), L.background_manager.summary(), icon='wallpaper',

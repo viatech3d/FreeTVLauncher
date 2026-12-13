@@ -58,6 +58,7 @@ ICONS = {
     'bluetooth_searching': '', 'headset': '', 'speaker': '', 'mouse': '',
     'hdr': '', 'hdmi': '', 'aspect_ratio': '', 'high_quality': '',
     'contrast': '', 'surround': '', 'link_off': '', 'devices': '',
+    'cast': '', 'phone': '',
     'security': '', 'fit_screen': '',
 }
 

@@ -62,6 +62,8 @@ from modules.parental import ParentalControl
 from modules.system_osd import ShellOsdSwitch, VolumeOsdSwitch
 from modules.auto_sleep import AutoSleep, DEFAULT as AUTO_SLEEP_DEFAULT
 from modules.cursor import CursorHider
+from modules.cast import dial, dlna, receiver as cast
+from modules.cast.player import Player
 
 from modules.atv import theme
 from modules.atv.art import ArtCache, ART_DIR
@@ -113,6 +115,9 @@ FOCUS_S = 0.6               # for a game to have the focus back, before pressing
 SAVE_END_S = 6              # what a game may take to finish writing a state before it is closed
 SUSPEND_MS = 700            # for a player to pause before it is frozen
 CLOSE_APPS_MS = 3000        # for open apps to save before the computer goes off
+CAST_STARTING_S = 8         # YouTube just opened: not ready yet for another video from the phone
+CAST_VOLUME_MS = 100
+CAST_RETRY_MS = 15000       # its port is taken by another program
 CLOSE_GRACE_MS = 5000       # for a closed app to save before it is killed
 
 CATEGORY_LABELS = {
@@ -234,6 +239,25 @@ class FreeTVLauncher(QMainWindow):
         self.yt.updated.connect(lambda: self.home.rebuild())
         self.yt.thumb_ready.connect(lambda _id: self.home.update())
 
+        self.cast = cast.Receiver(self)     # what phones send
+        self.cast.youtube.connect(self.cast_youtube)
+        self.cast.youtube_stop.connect(self.stop_cast_youtube)
+        self.cast.media.connect(self.on_cast_order)
+        self.cast_pid, self._cast_since = None, 0.0     # YouTube, opened from a phone
+        self._cast_next = None              # what it opens once it is ready
+        self._cast_wait = QTimer(self)
+        self._cast_wait.setSingleShot(True)
+        self._cast_wait.timeout.connect(self._cast_again)
+        self._cast_retry = QTimer(self)
+        self._cast_retry.setSingleShot(True)
+        self._cast_retry.timeout.connect(self.start_cast)
+        self._cast_level = 0
+        self._cast_volume_wait = QTimer(self)   # a slider sends dozens: only where it goes
+        self._cast_volume_wait.setSingleShot(True)
+        self._cast_volume_wait.setInterval(CAST_VOLUME_MS)
+        self._cast_volume_wait.timeout.connect(
+            lambda: _bg(lambda: Volume.set(self._cast_level), lambda _: self._cast_volume()))
+
         self._adopt_apps()
         self.init_ui()
         self.background_manager.initialize()
@@ -260,7 +284,7 @@ class FreeTVLauncher(QMainWindow):
         self._sleep_warn.timeout.connect(self._sleep_timer_warning)
 
         self.auto_sleep = AutoSleep(self, USER_DATA_DIR, lambda: self.power_action('sleep'),
-                                    self._downloading, self._silent_processes,
+                                    self._working, self._silent_processes,
                                     self._screensaver_minutes, self._screensaver_over_app)
         self.auto_sleep.resumed.connect(self._on_resume)
         self.auto_sleep.set_minutes(self.config_data.get('auto_sleep_minutes', AUTO_SLEEP_DEFAULT))
@@ -291,6 +315,7 @@ class FreeTVLauncher(QMainWindow):
         self.ctl = ControlServer(self, self.control_state, self.control_info)
         self.ctl.command.connect(self.on_control_command)
         self._write_state()
+        self.start_cast()
 
         if self.steamgriddb_api_key and self.config_data.get('auto_download', True):
             QTimer.singleShot(3000, lambda: self.download_missing_covers(silent=True))
@@ -359,6 +384,11 @@ class FreeTVLauncher(QMainWindow):
         self.game_menu.slot_changed.connect(self._game_slot)
         self.state_failed.connect(self._state_not_saved)
 
+        self.player = Player(self, self.s)      # what phones send by address
+        self.player.closed.connect(self._player_closed)
+        self.player.changed.connect(self._player_changed)
+        self.player.failed.connect(lambda: self.toast(tr('It cannot be played'), 'info', 4000))
+
         self.panel = SidePanel(self, self.s, self.sound_manager)
         self.panel.closed.connect(self._on_panel_closed)
 
@@ -374,7 +404,7 @@ class FreeTVLauncher(QMainWindow):
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
-        for w in ('home', 'search', 'store', 'games', 'panel', 'splash'):
+        for w in ('home', 'search', 'store', 'games', 'player', 'panel', 'splash'):
             wid = getattr(self, w, None)
             if wid is not None:
                 wid.setGeometry(self.rect())
@@ -388,6 +418,8 @@ class FreeTVLauncher(QMainWindow):
         self.home.update()
         if self.panel.is_open:
             self.panel.setFocus()
+        elif self.player.isVisible():
+            self.player.setFocus()
         elif self.store.isVisible():
             self.store.setFocus()
         elif self.games.isVisible():
@@ -592,6 +624,8 @@ class FreeTVLauncher(QMainWindow):
             self.auto_sleep.set_minutes(value)
         if key.startswith('youtube'):
             self.refresh_youtube()
+        if key.startswith('cast_'):
+            self.start_cast()
         self.home.rebuild()
 
     # ================================================================== backgrounds
@@ -640,7 +674,7 @@ class FreeTVLauncher(QMainWindow):
 
     def _enter_ambient(self, force=False):
         busy = (not self.inputs_enabled or self.panel.is_open or self.search.isVisible() or self.store.isVisible()
-                or self.games.isVisible()
+                or self.games.isVisible() or self.player.isVisible()
                 or self.locked
                 or self.home.menu or self.home.moving is not None or self.home.moving_row or self.splash.active
                 or QApplication.activeModalWidget() is not None)
@@ -862,6 +896,7 @@ class FreeTVLauncher(QMainWindow):
             if pid not in self.frozen and not on_screen:
                 self.frozen[pid] = running.freeze(pid, app)
         self._write_frozen()
+        self._sync_cast()
         self.media.poke()
 
     def _thaw(self, *pids):
@@ -1214,8 +1249,21 @@ class FreeTVLauncher(QMainWindow):
         if ret and not self.games.isVisible():
             self.games.open(ret['tab'], select=ret['path'])
 
-    def launch_entry(self, app, extra_command=None):
-        """Launch any {'name', 'path'} entry and track it until it exits."""
+    @staticmethod
+    def _app_env():
+        """The environment for an app: without what is only for the launcher."""
+        env = os.environ.copy()
+        for var in ['PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', 'PYTHONUSERBASE',
+                    '_PYTHON_SYSCONFIGDATA_NAME', '_PYTHON_PROJECT_BASE', 'VIRTUAL_ENV',
+                    'NOTIFY_SOCKET', 'WATCHDOG_USEC', 'WATCHDOG_PID']:
+            env.pop(var, None)
+        venv_bin = str(BASE_DIR / 'venv' / 'bin')
+        env['PATH'] = os.pathsep.join(p for p in env.get('PATH', '').split(os.pathsep) if p != venv_bin)
+        return env
+
+    def launch_entry(self, app, extra_command=None, note=''):
+        """Launch any {'name', 'path'} entry and track it until it exits. `note` is
+        shown under its name while it opens."""
         if not self.inputs_enabled:
             return
         if not extra_command:
@@ -1229,13 +1277,7 @@ class FreeTVLauncher(QMainWindow):
             cmd = extra_command or self._get_launch_command(app['path'])
             print(f"Launching: {app['name']}\n   Command: {cmd}")
             single_instance.close_leftovers(cmd)
-            env = os.environ.copy()
-            for var in ['PYTHONHOME', 'PYTHONPATH', 'PYTHONEXECUTABLE', 'PYTHONUSERBASE',
-                        '_PYTHON_SYSCONFIGDATA_NAME', '_PYTHON_PROJECT_BASE', 'VIRTUAL_ENV',
-                        'NOTIFY_SOCKET', 'WATCHDOG_USEC', 'WATCHDOG_PID']:
-                env.pop(var, None)
-            venv_bin = str(BASE_DIR / 'venv' / 'bin')
-            env['PATH'] = os.pathsep.join(p for p in env.get('PATH', '').split(os.pathsep) if p != venv_bin)
+            env = self._app_env()
             names = set(running.window_names(app))
             self._thaw(*[p for p, a in self.running.items() if names & set(running.window_names(a))])
             app_window.start()      # before the app opens its window
@@ -1264,11 +1306,13 @@ class FreeTVLauncher(QMainWindow):
                 self.home.set_ambient(False)
             if self.panel.is_open:
                 self.panel.close(silent=True)
+            self.player.close()
             self.background_manager.pause_for_app_focus()
             self.media.active = False
             # Splash until the app's window takes the focus (or a timeout)
-            self.splash.start(app)
-            self.splash_overlay.show_app(app)
+            shown = dict(app, note=note) if note else app
+            self.splash.start(shown)
+            self.splash_overlay.show_app(shown)
             self._splash_timeout.start(SPLASH_TIMEOUT_MS)
             self._watch_processes()
             self._write_state()
@@ -1404,6 +1448,8 @@ class FreeTVLauncher(QMainWindow):
         self.game_watch.pop(pid, None)
         self.adopted.discard(pid)
         self._write_open()
+        if pid == self.cast_pid:
+            self.cast_pid, self._cast_next = None, None
         if pid == self.front:
             self.front = None
             if self.focus_check_timer and not self.desktop_open:
@@ -1582,11 +1628,7 @@ class FreeTVLauncher(QMainWindow):
         self.disable_inputs()
         self.close_all_apps()
         running.close_keyboard()
-        if self.panel.is_open:
-            self.panel.close(silent=True)
-        for screen in (self.search, self.store, self.games):
-            if screen.isVisible():
-                screen.close()
+        self._close_screens()
         if self.home.ambient:
             self.home.set_ambient(False)
         self._desktop_flag().write_text('')
@@ -1671,10 +1713,13 @@ class FreeTVLauncher(QMainWindow):
             'youtube': self.yt.source, 'youtube_rows': [r['title'] for r in self.yt.rows],
             'media': (self.media.current or {}).get('title'), 'sleep_timer_min': self.sleep_timer_left(),
             'locked': self.locked, 'apps': len(self.apps),
+            'cast': {'services': self.cast.services, 'name': self.cast.state.name, 'error': self.cast.error,
+                     'accepting': self.cast.state.accepting, 'playing': self.cast.state.playing},
             'auto_sleep': {'minutes': self.auto_sleep.minutes, 'service': self.auto_sleep.available(),
                            'idle_s': int(self.auto_sleep.idle_seconds() or 0), 'busy': self.auto_sleep.reason}})
 
     def _write_state(self):
+        self._sync_cast()
         try:
             (runtime_dir() / 'freetvlauncher-state').write_text(self.control_state() + '\n')
         except Exception:
@@ -1690,6 +1735,8 @@ class FreeTVLauncher(QMainWindow):
         if cmd == 'show':                       # Home over an app: launcher on top, apps keep running
             if self.desktop_open:
                 self.close_desktop()
+            elif self._cast_on_screen():        # stopped behind, it would leave the phone waiting
+                self.stop_cast_youtube()
             elif not self.inputs_enabled:
                 self.games.hide()               # Home goes home, not to the games behind
                 self._bring_front()
@@ -1708,14 +1755,7 @@ class FreeTVLauncher(QMainWindow):
             self.emergency_desktop()
         elif cmd == 'home':                     # Home short press while in the launcher
             self._saver_app = None
-            if self.panel.is_open:
-                self.panel.close(silent=True)
-            if self.search.isVisible():
-                self.search.close()
-            if self.store.isVisible():
-                self.store.close()
-            if self.games.isVisible():
-                self.games.close()
+            self._close_screens()
             self.home.set_ambient(False)
             self.home.go_home()
         elif cmd == 'quick':
@@ -1748,6 +1788,8 @@ class FreeTVLauncher(QMainWindow):
                     QTimer.singleShot(0, self._freeze_apps)
                 if self.panel.is_open:
                     self.panel.setFocus()
+                elif self.player.isVisible():
+                    self.player.setFocus()
                 elif self.search.isVisible():
                     self.search.setFocus()
                 elif self.store.isVisible():
@@ -1790,17 +1832,21 @@ class FreeTVLauncher(QMainWindow):
                       if a['desktop_id'].lower() == 'rocks.shy.vacuumtube.desktop'), None)
         return found and {'name': 'YouTube', 'path': found['path'], 'category': 'Media'}
 
+    @staticmethod
+    def youtube_command(app, link):
+        """The shell command that opens a link in the YouTube app. The link may come from the network."""
+        path, link = app['path'], shlex.quote(link)
+        if re.search(r'@@u\s+@@', path):
+            return re.sub(r'@@u\s+@@', lambda _: f'@@u {link} @@', path)
+        return f'{path} {link}'
+
     def open_youtube_video(self, video):
-        url = f"https://www.youtube.com/watch?v={video['id']}"
         app = self.youtube_app()
         if app is None:
             self.toast(tr('Install YouTube to watch videos'), 'info', 4000)
             return
-        path = app['path']
-        if '@@u' in path:
-            cmd = path.replace('@@u  @@', f'@@u {url} @@').replace('@@u @@', f'@@u {url} @@')
-        else:
-            cmd = f'{path} "{url}"'
+        cmd = self.youtube_command(app, f"https://www.youtube.com/watch?v={video['id']}")
+
         def play():
             if self.is_running(app):
                 self.close_app(app, silent=True)
@@ -1808,6 +1854,154 @@ class FreeTVLauncher(QMainWindow):
             else:
                 self.launch_entry(app, extra_command=cmd)
         self._when_online(app.get('name'), play)
+
+    # ================================================================== from the phone
+    def start_cast(self):
+        """Announce what Settings says, or nothing."""
+        c = self.config_data
+        services = [s for s in ('youtube', 'media') if c.get(f'cast_{s}')]
+        self._cast_retry.stop()
+        if not services:
+            self.cast.stop()
+            self.cast.error = ''
+            return
+        device = cast.identity(c)
+        if c.get('cast_uuid') != device:
+            c['cast_uuid'] = device
+            self.save_config()
+        self._sync_cast()
+        _bg(Volume.get, lambda now: now and self.cast.transport.sound(*now))
+        if not self.cast.start(device, self.cast_name(), services):
+            self._cast_retry.start(CAST_RETRY_MS)
+
+    def cast_name(self):
+        return self.config_data.get('cast_name') or cast.default_name()
+
+    @property
+    def can_cast(self):
+        return not (self.locked or self.desktop_open or self.session_ending)
+
+    def _cast_on_screen(self):
+        return (self.cast_pid is not None and self.cast_pid == self.front and not self.inputs_enabled
+                and not self.desktop_open and self.cast_pid not in self.frozen)
+
+    def _sync_cast(self):
+        """What the network threads may know."""
+        self.cast.state.accepting = self.can_cast
+        self.cast.state.playing = self._cast_on_screen()
+
+    def _close_screens(self):
+        if self.panel.is_open:
+            self.panel.close(silent=True)
+        for screen in (self.player, self.search, self.store, self.games):
+            if screen.isVisible():
+                screen.close()
+
+    def cast_youtube(self, params):
+        """A phone asks for YouTube. With its pairing code both meet there, and the
+        phone gives the orders."""
+        if not self.can_cast or kiosk.password_prompt():
+            return
+        app = self.youtube_app()
+        if app is None:
+            self.notify('cast', tr('Install YouTube to watch videos'), icon='info')
+            return
+        self.forget_notice('cast')
+        link = dial.link(params)
+        # the same app, maybe opened from outside the list
+        pid = next((p for p, a in self.running.items() if a.get('path') == app['path']), None)
+        wait = CAST_STARTING_S - (time.monotonic() - self._cast_since)
+        if pid is not None and pid == self.cast_pid and wait > 0:
+            self._cast_next = params            # only the last one counts
+            self._cast_wait.start(int(wait * 1000))
+            return
+        print(f'[cast] YouTube, {"already open" if pid else "opening"}')
+        self._saver_app = None              # what was behind the screensaver stays there
+        if not self.inputs_enabled and pid != self.front:
+            self._bring_front()
+            # an open YouTube would get the pause that is for the others
+            (self._suspend_apps if pid is None else self._freeze_apps)()
+        command = self.youtube_command(app, link) if link else None
+        if pid is None:
+            self._close_screens()
+            self.launch_entry(app, extra_command=command, note=tr('From your phone'))
+            pid = self.front if self.running.get(self.front) is app else None
+            self._cast_since = time.monotonic()
+        else:
+            if self.inputs_enabled:
+                self._close_screens()
+                self.resume_app(pid)
+            if command:             # it hands the link to the open one, and ends
+                subprocess.Popen(command, shell=True, env=self._app_env(), start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.cast_pid = pid
+        self._sync_cast()
+
+    def on_cast_order(self, name, value):
+        """An order of a phone for the player."""
+        if name == 'load':
+            self.cast.transport.taken()
+            self.cast_media(value)
+        elif name == 'pause':
+            self.player.set_paused(value)
+        elif name == 'stop':
+            self.player.close()
+            self._player_changed()          # it may have been closed already
+        elif name == 'seek':
+            self.player.seek(value)
+        elif name == 'volume':
+            self._cast_level = value
+            if not self._cast_volume_wait.isActive():
+                self._cast_volume_wait.start()
+        elif name == 'mute':
+            _bg(lambda: Volume.get()[1] == value or Volume.toggle_mute(), lambda _: self._cast_volume())
+
+    def _cast_volume(self):
+        _bg(Volume.get, lambda now: now and (self.cast.transport.sound(*now), self.osd.show_level(*now)))
+
+    def cast_media(self, item):
+        if not self.can_cast or kiosk.password_prompt():
+            self.cast.transport.update(dlna.STOPPED)
+            return
+        print(f"[cast] {item['kind'] or 'file'}")
+        self._saver_app = None
+        if not self.inputs_enabled:
+            if self._cast_on_screen():
+                self.stop_cast_youtube()
+            else:
+                self._bring_front()
+                self._suspend_apps()
+        if not self.player.isVisible():
+            self._close_screens()
+            self.home.set_ambient(False)
+            self.background_manager.pause_for_app_focus()
+        if self.player.open(item['url'], item['title'], item['artist'], item['kind']):
+            window.bring_back(self)
+        else:
+            self.toast(tr('It cannot be played'), 'info', 4000)
+            self.cast.transport.update(dlna.STOPPED, failed=True)
+            self._player_closed()
+
+    def _player_changed(self):
+        p = self.player
+        self.cast.transport.update({'playing': dlna.PLAYING, 'paused': dlna.PAUSED,
+                                    'loading': dlna.LOADING}.get(p.state, dlna.STOPPED), p.position, p.duration)
+
+    def _player_closed(self):
+        if self.inputs_enabled and not self.desktop_open:
+            self.background_manager.resume_from_app_focus()
+        self.note_activity()
+        self._refocus_home()
+
+    def _cast_again(self):
+        params, self._cast_next = self._cast_next, None
+        if params is not None:
+            self.cast_youtube(params)
+
+    def stop_cast_youtube(self):
+        """The phone stops it."""
+        if self._cast_on_screen():
+            self.close_app(self.running[self.cast_pid], silent=True)
 
     # ================================================================== media / volume
     def _on_media(self, info):
@@ -1856,6 +2050,7 @@ class FreeTVLauncher(QMainWindow):
         self.osd.show_level(level, muted)
 
     def _on_volume_changed(self, level, muted):
+        self.cast.transport.sound(level, muted)
         # otherwise the desktop shows its own indicator
         if not self.system_osd.hidden:
             return
@@ -1924,6 +2119,9 @@ class FreeTVLauncher(QMainWindow):
     def _downloading(self):
         return bool(self.store.busy or Updates.running or SelfUpdate.installing)
 
+    def _working(self):
+        return self._downloading() or self.player.playing
+
     def _silent_processes(self):
         """The launcher itself and the apps paused in the background."""
         return [os.getpid()] + [p for pids in self.frozen.values() for p in pids]
@@ -1933,6 +2131,7 @@ class FreeTVLauncher(QMainWindow):
         if self.sleep_deadline:
             self.set_sleep_timer(0)
         self.note_activity()
+        self.cast.refresh()
 
     # ================================================================== power
     def power_action(self, action):
@@ -1960,7 +2159,7 @@ class FreeTVLauncher(QMainWindow):
         return (self.isActiveWindow() and self.inputs_enabled and not self.running
                 and not (self.desktop_open or self.locked or self.panel.is_open or self.search.isVisible()
                          or self.splash.active or self.sleep_deadline or self.home.menu
-                         or self.store.isVisible() or self.store.busy
+                         or self.store.isVisible() or self.store.busy or self.player.isVisible()
                          or self.home.moving is not None or self.home.moving_row or QApplication.activeModalWidget())
                 and (self.home.ambient or time.monotonic() - self.last_input >= seconds))
 
@@ -1976,6 +2175,7 @@ class FreeTVLauncher(QMainWindow):
         if not (pc.is_enabled and pc.is_configured):
             return
         self.locked = True
+        self._sync_cast()
         self.home.hide()
         self.panel.locked = True
         self.panel.open(atv_settings.boot_lock_page(self))
@@ -1986,12 +2186,16 @@ class FreeTVLauncher(QMainWindow):
         self.panel.close(silent=True, force=True)
         self.home.show()
         self.home.setFocus()
+        self._sync_cast()
 
     # ================================================================== keys / lifecycle
     def keyPressEvent(self, ev):
         if self.panel.is_open:
             self.panel.setFocus()
             self.panel.keyPressEvent(ev)
+        elif self.player.isVisible():
+            self.player.setFocus()
+            self.player.keyPressEvent(ev)
         elif self.search.isVisible():
             self.search.setFocus()
             self.search.keyPressEvent(ev)
@@ -2006,10 +2210,14 @@ class FreeTVLauncher(QMainWindow):
             self.home.keyPressEvent(ev)
 
     def keyReleaseEvent(self, ev):
-        if not (self.panel.is_open or self.search.isVisible() or self.store.isVisible() or self.games.isVisible()):
+        if not (self.panel.is_open or self.player.isVisible() or self.search.isVisible() or self.store.isVisible() or self.games.isVisible()):
             self.home.keyReleaseEvent(ev)
 
     def cleanup(self, restarting=False):
+        if getattr(self, '_cast_retry', None):
+            self._cast_retry.stop()
+        if getattr(self, 'player', None):
+            self.player.close()             # before the wallpaper it gives way to
         if getattr(self, '_kiosk_timer', None):
             self._kiosk_timer.stop()
             kiosk.ask(False)
@@ -2041,7 +2249,7 @@ class FreeTVLauncher(QMainWindow):
             self.shell_osd.close()
         except Exception as e:
             print(f"cleanup system_osd: {e}")
-        for name in ('media', 'volume_watch', 'volume_overlay', 'splash_overlay'):
+        for name in ('cast', 'media', 'volume_watch', 'volume_overlay', 'splash_overlay'):
             try:
                 getattr(self, name).stop()
             except Exception:
