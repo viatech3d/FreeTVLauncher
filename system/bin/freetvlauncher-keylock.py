@@ -2,7 +2,8 @@
 Keyboard shortcuts that would leave the launcher, kept from the desktop.
 
 Used by the input service. While the launcher asks for it, each keyboard is
-grabbed and its events are repeated on a virtual one, all but the shortcuts.
+grabbed and its events are repeated on a virtual one, all but the shortcuts,
+and with a remote's Back turned into Esc.
 Nothing is stored or logged. The grab ends by itself if this process dies, and
 within seconds if the launcher stops asking.
 """
@@ -26,6 +27,7 @@ FUNCTION_KEYS = set(range(F1, F10 + 1)) | {F11, F12}
 # keys of their own that open a program: calculator, files, browser, mail,
 # computer, settings
 LAUNCH_KEYS = {140, 144, 150, 155, 157, 171}
+BACK = 158                  # a remote's Back: apps only go back with Esc
 
 ASK_SECONDS = 8             # the launcher renews its request every 2
 ESCAPE_SECONDS = 5          # Ctrl+Alt+Esc held: the way out
@@ -62,9 +64,12 @@ def write_status(path=None):
         pass            # nobody logged in yet
 
 
-def blocked(code, held):
-    """`code` was pressed while the keys in `held` are down."""
-    if code in META or held & META:
+def blocked(code, held, own=None):
+    """`code` was pressed while the keys in `held` are down, on any keyboard;
+    `own`, the ones down on the keyboard it came from."""
+    # the desktop never gets the Windows key, so it only matters where it is held: one
+    # left stuck by a wireless keyboard does not silence the other remotes
+    if code in META or (held if own is None else own) & META:
         return True
     if code == SYSRQ or code in LAUNCH_KEYS:
         return True
@@ -100,7 +105,7 @@ class Filter:
             if value == 1:
                 held = set().union(*self.down.values())
                 down.add(code)
-                ok = not blocked(code, held)
+                ok = not blocked(code, held, down - {code})
                 if ok:
                     passed.add(code)
             elif value == 0:
@@ -159,7 +164,8 @@ def is_keyboard(keys, axes, name):
     (touchpads and tablets report absolute positions)."""
     if name.startswith(PREFIX) or {0, 1} & set(axes):
         return False
-    return bool(set(keys) & {TAB, LEFTCTRL, LEFTALT, LEFTMETA, SYSRQ})
+    # or has a Back to translate: many remotes send it from a part of its own
+    return bool(set(keys) & {TAB, LEFTCTRL, LEFTALT, LEFTMETA, SYSRQ, BACK})
 
 
 def keyboard(path):
@@ -175,6 +181,8 @@ class VirtualKeyboard:
         for kind, request, name in ((EV_KEY, UI_SET_KEYBIT, 'key'), (EV_REL, UI_SET_RELBIT, 'rel'),
                                     (EV_MSC, UI_SET_MSCBIT, 'msc'), (EV_LED, UI_SET_LEDBIT, 'led')):
             codes = bits(_sysfs(path, f'capabilities/{name}'))
+            if kind == EV_KEY and BACK in codes:
+                codes = sorted({*codes, ESC})           # what Back is repeated as
             if codes:
                 fcntl.ioctl(self.fd, UI_SET_EVBIT, kind)
                 for code in codes:
@@ -240,6 +248,9 @@ class Grab:
 
     def event(self, data, kind, code, value):
         """Every event read from the keyboard."""
+        if kind == EV_KEY and code == BACK:             # only while locked: the desktop keeps its Back
+            code = ESC
+            data = struct.pack(EVENT_FORMAT, *struct.unpack(EVENT_FORMAT, data)[:2], kind, code, value)
         ok = self.filter.key(self.path, code, value) if kind == EV_KEY else True
         if self.grabbed and ok:
             self.out.write(data)

@@ -219,8 +219,11 @@ class DesktopLockTest(_Runtime):
     def plasma(self):
         store = self.tmp / 'values'
         store.mkdir()
-        for name, body in (('kreadconfig6', f'cat "{store}/$6" 2>/dev/null; true'),
-                           ('kwriteconfig6', f'if [ "$7" = --delete ]; then rm -f "{store}/$6"; else echo "$7" > "{store}/$6"; fi'),
+        # a value is filed under its file's groups and key, but the screen lock's under the key
+        parse = ('while [ $# -gt 0 ]; do case "$1" in --file) f=$2; shift 2;; --group) g="$g$2."; shift 2;; '
+                 '--key) k=$2; shift 2;; *) v=$1; shift;; esac; done; [ "$f" = kscreenlockerrc ] || k="$g$k"; ')
+        for name, body in (('kreadconfig6', parse + f'cat "{store}/$k" 2>/dev/null; true'),
+                           ('kwriteconfig6', parse + f'if [ "$v" = --delete ]; then rm -f "{store}/$k"; else echo "$v" > "{store}/$k"; fi'),
                            ('busctl', f'echo "$@" >> "{self.tmp}/calls"')):
             f = self.tmp / name
             f.write_text('#!/bin/sh\n' + body + '\n')
@@ -240,6 +243,16 @@ class DesktopLockTest(_Runtime):
         self.assertIn('org.kde.screensaver configure', (self.tmp / 'calls').read_text())
         sleeper.close()
         self.assertEqual([(f.name, f.read_text()) for f in store.iterdir()], [('LockOnResume', 'true\n')])
+
+    def test_the_power_button_suspends_while_the_launcher_runs(self):
+        store = self.plasma()
+        mains = store / 'AC.SuspendAndShutdown.PowerButtonAction'
+        mains.write_text('16\n')                       # the logout screen, the user's own
+        sleeper = auto_sleep.AutoSleep(None, self.tmp, lambda: None, lambda: False, lambda: [])
+        for profile in ('AC', 'Battery', 'LowBattery'):
+            self.assertEqual((store / f'{profile}.SuspendAndShutdown.PowerButtonAction').read_text(), '1\n')
+        sleeper.close()
+        self.assertEqual([(f.name, f.read_text()) for f in store.iterdir()], [(mains.name, '16\n')])
 
     def test_gnome_keys_of_other_versions_are_left_out(self):
         with mock.patch.object(desktop_settings, 'attempt', return_value='idle-activation-enabled\nlock-enabled\n'), \

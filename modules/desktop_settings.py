@@ -1,8 +1,8 @@
 """
 Settings of the desktop that get in the way of a TV, turned off while the
 launcher runs and given back when it ends: its automatic sleep, because the
-launcher has its own, and its lock screen, which asks for a password that
-nobody can type with a remote.
+launcher has its own, its lock screen, which asks for a password that nobody
+can type with a remote, and what its power button does.
 
 The values the user had are kept on disk, so they survive a crash.
 """
@@ -133,6 +133,17 @@ class DesktopSleep(DesktopSetting):
                               ((*_POWER, 'reparseConfiguration'), (*_POWER, 'refreshStatus'))),
         'GNOME': lambda: GSettings('org.gnome.settings-daemon.plugins.power',
                                    ('sleep-inactive-ac-type', 'sleep-inactive-battery-type'), "'nothing'"),
+    }
+
+
+class DesktopPowerButton(DesktopSetting):
+    """Its power button, on the computer or on a remote: suspend, as on a TV."""
+    file = 'desktop_power_button.json'
+    backends = {
+        'KDE': lambda: Plasma('powerdevilrc', {g: (g, 'SuspendAndShutdown', 'PowerButtonAction')
+                                               for g in ('AC', 'Battery', 'LowBattery')}, '1',
+                              ((*_POWER, 'reparseConfiguration'), (*_POWER, 'refreshStatus'))),
+        'GNOME': lambda: GSettings('org.gnome.settings-daemon.plugins.power', ('power-button-action',), "'suspend'"),
     }
 
 

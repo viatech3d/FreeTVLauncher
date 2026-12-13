@@ -876,6 +876,24 @@ def network_summary():
     return tr('Offline') if devs else tr('Network unavailable')
 
 
+def offline():
+    """No way to the internet. False when it cannot be told."""
+    return _run(['nmcli', 'networking', 'connectivity'], timeout=2).strip() in ('none', 'limited', 'portal')
+
+
+def offline_page(L, name, open_anyway):
+    """Before opening an app without internet: many stay on an empty screen."""
+    def go_on():
+        L.panel.close(silent=True)
+        open_anyway()
+    return Page(tr('No internet connection'),
+                desc=tr('{0} may not work. To leave an app, press Home on the remote.').format(name),
+                items=[Item('action', tr('Set up the connection'), icon='wifi',
+                            on=lambda: L.panel.push(network_page(L))),
+                       Item('action', tr('Open anyway'), icon='apps', on=go_on),
+                       Item('action', tr('Cancel'), icon='close', on=L.panel.close)])
+
+
 def network_page(L):
     def wifi_on():
         return _run(['nmcli', 'radio', 'wifi']).strip() == 'enabled'

@@ -112,6 +112,7 @@ FOCUS_S = 0.6               # for a game to have the focus back, before pressing
 SAVE_END_S = 6              # what a game may take to finish writing a state before it is closed
 SUSPEND_MS = 700            # for a player to pause before it is frozen
 CLOSE_APPS_MS = 3000        # for open apps to save before the computer goes off
+CLOSE_GRACE_MS = 5000       # for a closed app to save before it is killed
 
 CATEGORY_LABELS = {
     'Media': tr('Media'), 'Games': tr('Games'), 'Programs': tr('Programs'), 'Other': tr('Other'),
@@ -899,7 +900,17 @@ class FreeTVLauncher(QMainWindow):
         if app.get('builtin') == 'games' or (emu and not app.get('game') and self.gstore.frontend):
             self.open_games(emu.id if emu and app.get('builtin') != 'games' else None)
             return
-        self.launch_entry(app)
+        if emu or app.get('game'):
+            self.launch_entry(app)
+        else:
+            self._when_online(app.get('name'), lambda: self.launch_entry(app))
+
+    def _when_online(self, name, launch):
+        """Open something that may need internet; without it, say so first."""
+        if atv_settings.offline():
+            self.panel.open(atv_settings.offline_page(self, name, launch))
+        else:
+            launch()
 
     # ================================================================== the games screen
     def run_in_thread(self, fn):
@@ -1212,14 +1223,14 @@ class FreeTVLauncher(QMainWindow):
             self._thaw(*[p for p, a in self.running.items() if names & set(running.window_names(a))])
             app_window.start()      # before the app opens its window
             emu = GAME_EMULATORS.get(app['game']['emu']) if app.get('game') else None
-            log = CACHE_DIR / f'game-{emu.id}.log' if emu else None
-            output = open(log, 'wb') if emu else subprocess.DEVNULL      # a game's tells whether it started
-            try:
+            slug = re.sub(r'[^a-z0-9]+', '-', app['name'].lower()).strip('-')
+            log = CACHE_DIR / (f'game-{emu.id}.log' if emu else f'app-{slug}.log')
+            if not emu and log.exists():
+                log.replace(log.with_suffix('.previous.log'))    # the one that hung, after reopening it
+            # a game's tells whether it started; an app's, why it got stuck
+            with open(log, 'wb') as output:
                 process = subprocess.Popen(cmd, shell=True, stdout=output, stderr=output,
                                            start_new_session=True, env=env)
-            finally:
-                if emu:
-                    output.close()
             self.running[process.pid] = app
             if emu:
                 self.gstore.count_play(app['game']['path'])
@@ -1601,7 +1612,7 @@ class FreeTVLauncher(QMainWindow):
             if app.get('game'):         # a game gets no last frames: its window would flash white
                 running.kill(pid, app)
             else:
-                QTimer.singleShot(1500, running.terminate(pid, app))
+                QTimer.singleShot(CLOSE_GRACE_MS, running.terminate(pid, app))
         except Exception as e:
             print(f"close app: {e}")
         self._forget_app(pid)
@@ -1765,11 +1776,13 @@ class FreeTVLauncher(QMainWindow):
             cmd = path.replace('@@u  @@', f'@@u {url} @@').replace('@@u @@', f'@@u {url} @@')
         else:
             cmd = f'{path} "{url}"'
-        if self.is_running(app):
-            self.close_app(app, silent=True)
-            QTimer.singleShot(1800, lambda: self.launch_entry(app, extra_command=cmd))
-        else:
-            self.launch_entry(app, extra_command=cmd)
+        def play():
+            if self.is_running(app):
+                self.close_app(app, silent=True)
+                QTimer.singleShot(1800, lambda: self.launch_entry(app, extra_command=cmd))
+            else:
+                self.launch_entry(app, extra_command=cmd)
+        self._when_online(app.get('name'), play)
 
     # ================================================================== media / volume
     def _on_media(self, info):

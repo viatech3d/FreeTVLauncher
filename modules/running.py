@@ -13,6 +13,9 @@ import psutil
 
 # not the app itself
 _WRAPPERS = {'bash', 'sh', 'env', 'flatpak', 'snap', 'python', 'python3'}
+# they hold the app (its shell, its sandbox): told to end, they take it down at
+# once, before it has saved anything
+_HOLDERS = {'sh', 'bash', 'dash', 'env', 'flatpak', 'bwrap', 'xdg-dbus-proxy'}
 
 
 def flatpak_id(command):
@@ -88,18 +91,69 @@ def kill(pid, app):
         subprocess.Popen(['flatpak', 'kill', app_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _name(process):
+    try:
+        return process.name()
+    except psutil.Error:
+        return ''
+
+
+def _helper(process):
+    """A part of a Chromium app (its network, its windows), ended by the app."""
+    try:
+        return any('--type=' in arg for arg in process.cmdline())
+    except psutil.Error:
+        return False
+
+
+def _to_ask(pids):
+    """Of the processes of an app, the ones to ask to close: the first below
+    whatever holds it, never its helpers."""
+    found = {}
+    for pid in pids:
+        try:
+            found[pid] = psutil.Process(pid)
+        except psutil.Error:
+            pass
+
+    def below_holders(process):
+        try:
+            parent = process.ppid()
+            while parent in found:
+                if _name(found[parent]) not in _HOLDERS:
+                    return False
+                parent = found[parent].ppid()
+        except psutil.Error:
+            pass
+        return True
+
+    asked = [pid for pid, p in found.items()
+             if _name(p) not in _HOLDERS and not _helper(p) and below_holders(p)]
+    return asked or list(pids)          # nothing but shells: all of them
+
+
 def terminate(pid, app):
     """Ask the app to close. Returns what forces it, to be called a bit later."""
     command = app.get('path', '')
     if 'steam' in window_names(app) and shutil.which(command.split()[0]):
         subprocess.Popen([command.split()[0], '-shutdown'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    _signal(process_ids(pid, app), signal.SIGTERM)
+    found = process_ids(pid, app)
+    processes = []
+    for p in found:
+        try:
+            processes.append(psutil.Process(p))     # remembers which one it was, not just its number
+        except psutil.Error:
+            pass
+    _signal(_to_ask(found), signal.SIGTERM)
 
     def force():
-        _signal(process_ids(pid, app), signal.SIGKILL)
-        app_id = flatpak_id(command)
-        if app_id and shutil.which('flatpak'):
-            subprocess.Popen(['flatpak', 'kill', app_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # only what was there: the app may have been opened again meanwhile
+        for process in processes:
+            try:
+                if process.is_running():
+                    process.kill()
+            except psutil.Error:
+                pass
     return force
 
 

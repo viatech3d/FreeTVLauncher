@@ -58,6 +58,11 @@ class ShortcutsTest(unittest.TestCase):
         self.f.key('a', ALT, 1)
         self.assertEqual(press(self.f, TAB, device='b'), [])
 
+    def test_a_windows_key_stuck_on_another_device_silences_nothing(self):
+        self.f.key('keyboard', META, 1)                 # its release was lost on the air
+        self.assertEqual(press(self.f, UP, device='remote'), [UP])
+        self.assertEqual(press(self.f, D, device='keyboard'), [])
+
     def test_unplugged_keyboard_leaves_nothing_held(self):
         self.f.key('a', ALT, 1)
         self.f.forget('a')
@@ -141,6 +146,16 @@ class GrabTest(unittest.TestCase):
     def send(self, code, value):
         data = struct.pack(keylock.EVENT_FORMAT, 0, 0, keylock.EV_KEY, code, value)
         self.grab.event(data, keylock.EV_KEY, code, value)
+
+    def test_the_back_button_of_a_remote_reaches_apps_as_escape(self):
+        self.grab.update()
+        self.send(158, 1)
+        self.send(158, 0)
+        sent = [(code, value) for _, code, value in self.grab.out.events]
+        self.assertEqual(sent, [(ESC, 1), (ESC, 0)])
+
+    def test_a_remote_part_with_only_back_is_locked_too(self):
+        self.assertTrue(keylock.is_keyboard([158, HOMEPAGE], [32], 'Remote Consumer Control'))
 
     def test_follows_the_launcher(self):
         self.grab.update()

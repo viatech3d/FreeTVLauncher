@@ -111,6 +111,13 @@ With `--system`, these work over any app:
 | Home, held | Close the app |
 | Menu | Play / pause |
 | Menu, held | On-screen keyboard |
+| Back | Reaches the app as Esc, which is what most apps go back with (also in games) |
+
+Some remotes send Home by themselves when Back is held, and only for an instant: with them,
+close an app from its **Options** on the home screen.
+
+The power button, of the computer or of the remote, suspends while the launcher runs.
+Without an internet connection, opening an app asks first.
 
 ## Home screen
 

@@ -797,5 +797,9 @@
  "Download from a URL": "Von einer URL laden",
  "BIOS address": "BIOS-Adresse",
  "Not a web address": "Keine Webadresse",
- "A file, a zip or a GitHub folder": "Datei, Zip oder GitHub-Ordner"
+ "A file, a zip or a GitHub folder": "Datei, Zip oder GitHub-Ordner",
+ "No internet connection": "Keine Internetverbindung",
+ "{0} may not work. To leave an app, press Home on the remote.": "{0} funktioniert vielleicht nicht. Zum Verlassen einer App die Home-Taste der Fernbedienung drücken.",
+ "Set up the connection": "Verbindung einrichten",
+ "Open anyway": "Trotzdem öffnen"
 }

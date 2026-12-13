@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from modules.desktop_settings import DesktopLock, DesktopSleep, attempt as _try, run as _run
+from modules.desktop_settings import DesktopLock, DesktopPowerButton, DesktopSleep, attempt as _try, run as _run
 
 CHOICES = (0, 15, 30, 60, 120, 180)     # minutes, 0 = off
 DEFAULT = 30
@@ -176,6 +176,8 @@ class AutoSleep(QObject):
         self.desktop = DesktopSleep(state_dir)
         self.lock = DesktopLock(state_dir)
         self.lock.disable()
+        self.power_button = DesktopPowerButton(state_dir)
+        self.power_button.disable()
         self.minutes = 0
         self.desktop_off = False
         self.reason = None                      # what kept it awake last time
@@ -248,3 +250,4 @@ class AutoSleep(QObject):
         self._timer.stop()
         self.desktop.restore()
         self.lock.restore()
+        self.power_button.restore()
