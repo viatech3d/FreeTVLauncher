@@ -8,6 +8,7 @@ Nothing is stored or logged. The grab ends by itself if this process dies, and
 within seconds if the launcher stops asking.
 """
 import fcntl
+import json
 import os
 import struct
 import threading
@@ -28,6 +29,7 @@ FUNCTION_KEYS = set(range(F1, F10 + 1)) | {F11, F12}
 # computer, settings
 LAUNCH_KEYS = {140, 144, 150, 155, 157, 171}
 BACK = 158                  # a remote's Back: apps only go back with Esc
+HOMEPAGE = 172
 
 ASK_SECONDS = 8             # the launcher renews its request every 2
 ESCAPE_SECONDS = 5          # Ctrl+Alt+Esc held: the way out
@@ -52,6 +54,25 @@ def asked(path=None):
     except OSError:
         return False
     return -ASK_SECONDS < age < ASK_SECONDS
+
+
+def home_file():
+    config = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+    return os.path.join(config, 'FreeTVLauncher', 'home_button.json')
+
+
+def home_code(path=None):
+    """The button the user chose to work as Home too, or None."""
+    try:
+        with open(path or home_file()) as f:
+            return int(json.load(f)['code'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def ok_is_menu(path=None):
+    """Whether the user wants holding OK in an app to do what holding Menu does."""
+    return os.path.exists(path or os.path.join(os.path.dirname(home_file()), 'hold_ok_menu'))
 
 
 def write_status(path=None):
@@ -181,8 +202,8 @@ class VirtualKeyboard:
         for kind, request, name in ((EV_KEY, UI_SET_KEYBIT, 'key'), (EV_REL, UI_SET_RELBIT, 'rel'),
                                     (EV_MSC, UI_SET_MSCBIT, 'msc'), (EV_LED, UI_SET_LEDBIT, 'led')):
             codes = bits(_sysfs(path, f'capabilities/{name}'))
-            if kind == EV_KEY and BACK in codes:
-                codes = sorted({*codes, ESC})           # what Back is repeated as
+            if kind == EV_KEY and codes:                # and what some keys are repeated as
+                codes = sorted({*codes, HOMEPAGE, *((ESC,) if BACK in codes else ())})
             if codes:
                 fcntl.ioctl(self.fd, UI_SET_EVBIT, kind)
                 for code in codes:
@@ -213,6 +234,14 @@ class Grab:
         self.out = None
         self.grabbed = False
         self.failed = False
+        self.sent = {}              # key held -> what it was repeated as
+
+    def repeated_as(self, code, value):
+        """A remote's Back as Esc and the chosen button as Home. The release
+        goes as the press did, even if the choice changed in between."""
+        if value == 1:
+            self.sent[code] = ESC if code == BACK else HOMEPAGE if code == home_code() else code
+        return self.sent.pop(code, code) if value == 0 else self.sent.get(code, code)
 
     def update(self):
         """Grab or let go, as the launcher asks."""
@@ -248,8 +277,9 @@ class Grab:
 
     def event(self, data, kind, code, value):
         """Every event read from the keyboard."""
-        if kind == EV_KEY and code == BACK:             # only while locked: the desktop keeps its Back
-            code = ESC
+        new = self.repeated_as(code, value) if kind == EV_KEY else code
+        if new != code:                                 # only while locked: the desktop keeps its keys
+            code = new
             data = struct.pack(EVENT_FORMAT, *struct.unpack(EVENT_FORMAT, data)[:2], kind, code, value)
         ok = self.filter.key(self.path, code, value) if kind == EV_KEY else True
         if self.grabbed and ok:

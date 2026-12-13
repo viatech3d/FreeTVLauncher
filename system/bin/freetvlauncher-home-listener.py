@@ -25,6 +25,7 @@ import fcntl
 import glob
 import importlib.util
 import os
+import queue
 import select
 import struct
 import subprocess
@@ -55,6 +56,7 @@ ACCELEROMETER = 0x40        # device property bit: moves on its own
 ABS_NOISE = 0.15            # of the axis range: less is a stick at rest
 KEY_HOMEPAGE = 172
 KEY_COMPOSE = 127
+OK_CODES = (28, 96, 353)        # Enter, keypad Enter, Select
 LONG_PRESS = 0.7
 SCAN_SECONDS = 2
 
@@ -191,75 +193,112 @@ def ctl(cmd):
     subprocess.run([CTL, cmd], capture_output=True, timeout=3)
 
 
-class HomeButton:
+jobs = queue.SimpleQueue()
+
+
+def work():
+    """What the buttons do, one after another and away from the threads that read the
+    devices: one that waited for the launcher would hold back every key of its keyboard."""
+    while True:
+        job = jobs.get()
+        try:
+            job()
+        except Exception as e:
+            print(f'button: {e}', flush=True)
+
+
+def still_down(path, code):
+    """Whether a key is down right now, however late its events are being read.
+
+    Asked through a descriptor of its own: the kernel drops the events still to be
+    read from the one that asks, and with them the release."""
+    buf = bytearray(96)
+    try:
+        with open(path, 'rb', buffering=0) as f:
+            fcntl.ioctl(f, (2 << 30) | (len(buf) << 16) | (ord('E') << 8) | 0x18, buf, True)   # EVIOCGKEY
+    except (OSError, ValueError):
+        return True
+    return bool(buf[code // 8] >> (code % 8) & 1)
+
+
+class Button:
+    """Does one thing when pressed and another when held. Held is told by the key itself:
+    on a busy computer the release may be read long after it happened."""
+
     def __init__(self):
         self.lock = threading.Lock()
-        self.pressed_at = None
-        self.long_done = False
         self.timer = None
+        self.long_done = False
 
-    def press(self):
+    def press(self, down=lambda: True):
         with self.lock:
-            if self.pressed_at is not None:
-                return
-            self.pressed_at = time.monotonic()
+            if self.timer:              # its release never came
+                self.timer.cancel()
             self.long_done = False
-            self.timer = threading.Timer(LONG_PRESS, self._long)
+            self.timer = threading.Timer(LONG_PRESS, self._held, (down,))
+            self.timer.daemon = True
             self.timer.start()
 
-    def _long(self):
+    def _held(self, down):
+        if not down():
+            return                      # its release is on the way: a short one
         with self.lock:
-            if self.pressed_at is None:
+            if self.timer is not threading.current_thread():
                 return
             self.long_done = True
+        jobs.put(self.long)
+
+    def release(self):
+        with self.lock:
+            timer, self.timer = self.timer, None
+            if timer is None:
+                return
+            timer.cancel()
+            if self.long_done:
+                return
+        jobs.put(self.short)
+
+    def cancel(self):
+        with self.lock:
+            timer, self.timer = self.timer, None
+            if timer:
+                timer.cancel()
+
+    def short(self):
+        pass
+
+    def long(self):
+        pass
+
+
+class HomeButton(Button):
+    def short(self):
+        ctl('home' if state() == 'foreground' else 'show')
+
+    def long(self):
         st = state()
         if st in ('app', 'background'):
             ctl('close')
         elif st == 'foreground':
             ctl('quick')
 
-    def release(self):
-        with self.lock:
-            if self.pressed_at is None:
-                return
-            self.pressed_at = None
-            if self.timer:
-                self.timer.cancel()
-            long_done = self.long_done
-        if long_done:
-            return
-        ctl('home' if state() == 'foreground' else 'show')
 
+class HeldOk(Button):
+    """OK held in an app, for remotes left without a Menu button. A short press
+    is the app's own."""
 
-home = HomeButton()
-
-
-class MenuButton:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.timer = None
-
-    def press(self):
-        with self.lock:
-            if self.timer is None:
-                self.timer = threading.Timer(LONG_PRESS, self._long)
-                self.timer.start()
-
-    def _long(self):
+    def long(self):
         if state() != 'foreground':
             ctl('keyboard')
 
-    def release(self):
-        with self.lock:
-            timer, self.timer = self.timer, None
-        if timer is None or timer.finished.is_set():
-            return
-        timer.cancel()
+
+class MenuButton(HeldOk):
+    def short(self):
         if state() != 'foreground':
-            subprocess.run([MEDIAKEY, 'PlayPause'], check=False)
+            subprocess.run([MEDIAKEY, 'PlayPause'], check=False, timeout=10)
 
 
-menu = MenuButton()
+home, menu, held_ok = HomeButton(), MenuButton(), HeldOk()
 key_filter = keylock.Filter(on_escape=lambda: ctl('desktop-ask')) if keylock else None
 
 
@@ -287,8 +326,17 @@ def read_events(f, grab):
             yield f.read(EVENT_SIZE)
 
 
+def button_of(code, caps):
+    if keylock and code == keylock.home_code():
+        return home                         # the button chosen in Settings
+    if keylock and code in OK_CODES:
+        return held_ok if keylock.ok_is_menu() else None
+    return {KEY_HOMEPAGE: home, KEY_COMPOSE: menu}.get(code) if code in caps else None
+
+
 def watch(path, caps, active):
     grab = None
+    pressed = {}            # key down -> its button: the choice may change before it is released
     try:
         with open_device(path) as f:
             axes = Axes(lambda code: abs_info(f, code))
@@ -302,21 +350,20 @@ def watch(path, caps, active):
                     grab.event(data, ev_type, code, value)
                 if is_activity(ev_type, code, value, axes):
                     activity.seen()
-                if ev_type != EV_KEY or code not in caps:
+                if ev_type != EV_KEY:
                     continue
-                if code == KEY_HOMEPAGE:
-                    if value == 1:
-                        home.press()
-                    elif value == 0:
-                        home.release()
-                elif code == KEY_COMPOSE:
-                    if value == 1:
-                        menu.press()
-                    elif value == 0:
-                        menu.release()
+                if value == 1:
+                    button = button_of(code, caps)
+                    if button:
+                        pressed[code] = button
+                        button.press(lambda code=code: still_down(path, code))
+                elif value == 0 and code in pressed:
+                    pressed.pop(code).release()
     except OSError:
         pass
     finally:
+        for button in pressed.values():         # unplugged, or asleep, with a button down
+            button.cancel()
         if grab:
             grab.close()            # the file is closed: the grab went with it
         active.discard(path)
@@ -324,6 +371,7 @@ def watch(path, caps, active):
 
 def main():
     active = set()
+    threading.Thread(target=work, daemon=True).start()
     while True:
         for path in sorted(glob.glob('/dev/input/event*')):
             if path in active or is_accelerometer(path):

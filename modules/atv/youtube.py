@@ -25,10 +25,10 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import QLocale, QObject, QTimer, pyqtSignal
 
 from modules.atv import services as _services  # noqa: F401  (IPv4-first resolver)
-from modules.i18n import tr
+from modules.i18n import LANGUAGE, tr
 from modules.locale_info import lang_country
 
 UA_WEB = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -306,7 +306,7 @@ def rss_videos(channels, per_channel=5):
             stats = e.find('media:group/media:community/media:statistics', NS)
             views = stats.get('views') if stats is not None else None
             pub = e.findtext('a:published', default='', namespaces=NS)
-            meta = ' · '.join(x for x in (f"{int(views):,} visualizaciones".replace(',', '.') if views else '',
+            meta = ' · '.join(x for x in (tr('{0} views').format(QLocale(LANGUAGE).toString(int(views))) if views else '',
                                           time_ago(pub)) if x)
             vids.append({'id': e.findtext('yt:videoId', default='', namespaces=NS),
                          'title': e.findtext('a:title', default='', namespaces=NS),
@@ -424,7 +424,7 @@ class YouTubeFeed(QObject):
                             rows.append({'title': tr('Subscriptions'), 'videos': uniq[:MAX_PER_ROW]})
                     if cfg.get('show_topics', False):
                         for t, vs in shelves:
-                            if not t.lower().startswith('recomendad'):
+                            if not rec or vs is not rec[0][0]:
                                 rows.append({'title': t, 'videos': vs[:MAX_PER_ROW]})
                     source = 'account' if rows else None
                 except Exception as e:

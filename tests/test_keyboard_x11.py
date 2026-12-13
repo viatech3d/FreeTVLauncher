@@ -70,6 +70,7 @@ class MenuButtonTest(unittest.TestCase):
         button = self.m.MenuButton()
         button.press()
         button.release()
+        self.m.jobs.get(timeout=1)()
         self.m.subprocess.run.assert_called_once()
         self.m.ctl.assert_not_called()
 
@@ -78,5 +79,6 @@ class MenuButtonTest(unittest.TestCase):
         button.press()
         button.timer.join()
         button.release()
+        self.m.jobs.get(timeout=1)()
         self.m.ctl.assert_called_once_with('keyboard')
         self.m.subprocess.run.assert_not_called()

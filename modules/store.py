@@ -123,8 +123,10 @@ def parse_catalog(stream, lang):
 def with_vacuumtube(apps, arch=None):
     """Offer VacuumTube from its own releases when the catalogue lacks it."""
     if VACUUMTUBE not in apps and (arch or platform.machine()) in _APPIMAGES:
-        apps[VACUUMTUBE] = {'id': VACUUMTUBE, 'name': 'VacuumTube', 'summary': 'YouTube',
+        apps[VACUUMTUBE] = {'id': VACUUMTUBE, 'name': 'VacuumTube', 'summary': 'VacuumTube',
                             'developer': 'shy1132', 'section': 'video', 'source': 'release'}
+    if VACUUMTUBE in apps:
+        apps[VACUUMTUBE]['name'] = 'YouTube'        # as on Home
     return apps
 
 

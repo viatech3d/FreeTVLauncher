@@ -10,7 +10,6 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-import threading
 import time
 
 from PyQt6.QtCore import QTimer, Qt
@@ -21,6 +20,8 @@ from modules import updater
 from modules.i18n import tr
 from modules.auto_sleep import CHOICES, DEFAULT
 from modules.atv.panel import Page, Item, PinInput, KeyCapture
+from modules.keys import HomeChoice
+from modules import kiosk
 from modules.atv.services import Volume
 from modules.keyboard import setup as keyboard
 from modules.atv import system_settings as sysset
@@ -958,10 +959,15 @@ def wifi_page(L):
                 ok = proc.returncode == 0
                 L.toast(tr('Connected to {0}').format(ssid) if ok else tr('Could not connect to {0}').format(ssid), 'wifi' if ok else 'wifi_off', 4000)
                 L.panel.refresh()
+                if not ok and secured and not pw:       # the saved password may be an old one
+                    ask()
             QTimer.singleShot(500, check)
+
+        def ask():
+            L.panel.text_input(tr('Password for {0}').format(ssid), '', run, password=True)
         known = ssid in _run(['nmcli', '-t', '-f', 'NAME', 'connection', 'show']).splitlines()
         if secured and not known:
-            L.panel.text_input(tr('Password for {0}').format(ssid), '', lambda pw: run(pw), password=True)
+            ask()
         else:
             run()
 
@@ -991,21 +997,81 @@ def wifi_page(L):
 def input_page(L):
     km = L.key_mapper
     pad = getattr(L, 'gamepad', None)
+    home = HomeChoice(L.user_data_dir / 'home_button.json')
+    home_label = tr('Home (leave apps)')
 
-    def capture(action):
-        def got(key):
+    def ask_button(label, got):
+        def done(key):
             L._remap_filter.paused = False
-            km.assign(action, key)
-            L.toast(f"{KEY_ACTION_LABELS.get(action, action)}: {_key_name(key)}", 'keyboard')
+            # if it was Home, the input service still reports it when released
+            L.ignore_home_until = time.monotonic() + 1.5
+            got(int(getattr(key, 'value', key)), page.scan_code)
             L.panel.refresh()
         L._remap_filter.paused = True
-        page = KeyCapture(tr('Button for “{0}”').format(KEY_ACTION_LABELS.get(action, action)), got,
+        page = KeyCapture(tr('Button for “{0}”').format(label), done,
                           desc=tr('The original key still works.'))
         page.on_leave = lambda: setattr(L._remap_filter, 'paused', False)
         L.panel.push(page)
 
+    def free_then(owner, give):
+        """Gives the button, after asking when something else has it."""
+        def accept():
+            give()
+            L.panel.refresh()
+        if owner is None:
+            give()
+        else:
+            L.panel.confirm(tr('Button already in use'),
+                            tr('It is now “{0}”. If you go on, “{0}” loses it.').format(owner),
+                            tr('Use it here'), accept)
+
+    def needed():
+        L.toast(tr('That button is needed to move around'), 'info', 4000)
+
+    def capture(action):
+        label = KEY_ACTION_LABELS.get(action, action)
+
+        def got(key, scan_code):
+            # the button chosen as Home arrives as Home: it is that one being asked for
+            was_home = key == Qt.Key.Key_HomePage.value and home.name() is not None
+            if was_home:
+                key = home.key() or key
+            if km.protected(key, action):
+                return needed()
+            owner = km.owner(key, action)
+            if was_home or (home.key() and key == home.key()):
+                owner_label = home_label
+            else:
+                owner_label = KEY_ACTION_LABELS.get(owner, owner)
+
+            def give():
+                if owner_label == home_label:
+                    home.clear()
+                km.assign(action, key)
+                L.toast(f"{label}: {_key_name(key)}", 'keyboard')
+            free_then(owner_label, give)
+        ask_button(label, got)
+
+    def capture_home():
+        def got(key, scan_code):
+            if not home.usable(scan_code):
+                return needed()
+            owner = km.owner(key)
+
+            def give():
+                km.unassign(key)
+                home.assign(scan_code, _key_name(key), key)
+                L.toast(f"{home_label}: {home.name() or tr('Home')}", 'keyboard')
+            free_then(KEY_ACTION_LABELS.get(owner, owner), give)
+        ask_button(home_label, got)
+
+    def toggle_hold_ok():
+        home.toggle_hold_ok()
+        L.panel.refresh()
+
     def reset():
         km.reset()
+        home.reset()
         L.toast(tr('Buttons reset'), 'refresh')
 
     def toggle_keyboard():
@@ -1031,9 +1097,15 @@ def input_page(L):
             items.append(Item('toggle', tr('On-screen keyboard'), tr('Hold Menu in apps'), icon='keyboard',
                                  value=keyboard.enabled, on=toggle_keyboard))
         items.append(Item('header', tr('Buttons (OK to change)')))
+        if kiosk.available():               # it is the input service that does it
+            items.append(Item('action', tr('Home (leave apps)'), home.name() or tr('Home'), icon='keyboard',
+                              on=capture_home))
+            items.append(Item('toggle', tr('Hold OK as Menu in apps'), tr('Keyboard or game menu'),
+                              icon='keyboard', value=home.hold_ok, on=toggle_hold_ok))
         for action, label in KEY_ACTION_LABELS.items():
             if action in maps:
-                items.append(Item('action', label, _key_name(maps[action]), icon='keyboard',
+                shown = tr('Not assigned') if maps[action] is None else _key_name(maps[action])
+                items.append(Item('action', label, shown, icon='keyboard',
                                   on=(lambda a=action: capture(a))))
         items += [
             Item('action', tr('Reset buttons'), None, icon='refresh', danger=True,
@@ -1256,7 +1328,7 @@ def youtube_page(L):
                  on=lambda: (L.refresh_youtube(manual=True), QTimer.singleShot(4000, L.panel.refresh))),
             Item('header', tr('Your account')),
             Item('toggle', tr('Use my YouTube account'), tr('Personal recommendations') if has_account
-                 else tr('Sign in to VacuumTube to enable'), icon='account',
+                 else tr('Sign in to the YouTube app'), icon='account',
                  enabled=has_account, value=lambda: has_account and L.config_data.get('youtube_use_account', True),
                  on=flip('youtube_use_account')),
             Item('toggle', tr('Subscriptions row'), None, icon='subscriptions',
@@ -1286,22 +1358,18 @@ def youtube_channels_page(L):
     def add(text):
         L.toast(tr('Looking for the channel…'), 'search')
 
-        def work():
-            ch = resolve_channel(text)
-
-            def done():
-                if not ch:
-                    L.toast(tr('Channel “{0}” not found').format(text), 'info', 4000)
-                    return
-                lst = chans()
-                if any(c['id'] == ch['id'] for c in lst):
-                    L.toast(tr('{0} is already in the list').format(ch['name']), 'info')
-                    return
-                save(lst + [ch])
-                L.toast(tr('{0} added').format(ch['name']), 'check_circle')
-                L.panel.refresh()
-            QTimer.singleShot(0, done)
-        threading.Thread(target=work, daemon=True).start()
+        def done(ch):
+            if not ch:
+                L.toast(tr('Channel “{0}” not found').format(text), 'info', 4000)
+                return
+            lst = chans()
+            if any(c['id'] == ch['id'] for c in lst):
+                L.toast(tr('{0} is already in the list').format(ch['name']), 'info')
+                return
+            save(lst + [ch])
+            L.toast(tr('{0} added').format(ch['name']), 'check_circle')
+            L.panel.refresh()
+        sysset._bg(lambda: resolve_channel(text), done)
 
     def remove(ch):
         save([c for c in chans() if c['id'] != ch['id']])
@@ -1346,14 +1414,15 @@ def video_advanced_page(L):
                     alive, dead = vm.validate_catalog()
                 except Exception as e:
                     print(f"[video] validate: {e}")
+            return ok, alive, dead
 
-            def done():
-                state['busy'] = False
-                L.toast(tr('Catalog: {0} videos').format(alive) + (tr(', {0} not responding').format(dead) if dead else '')
-                        if ok else tr('Could not download the catalog'), 'videocam', 5000)
-                L.panel.refresh()
-            QTimer.singleShot(0, done)
-        threading.Thread(target=work, daemon=True).start()
+        def done(res):
+            state['busy'] = False
+            ok, alive, dead = res or (False, 0, 0)
+            L.toast(tr('Catalog: {0} videos').format(alive) + (tr(', {0} not responding').format(dead) if dead else '')
+                    if ok else tr('Could not download the catalog'), 'videocam', 5000)
+            L.panel.refresh()
+        sysset._bg(work, done)
 
     return Page(tr('Advanced video options'), build=lambda: [
         Item('toggle', tr('Video sound'), tr('Usually muted'), icon='volume',

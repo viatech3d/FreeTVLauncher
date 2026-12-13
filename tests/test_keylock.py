@@ -154,6 +154,20 @@ class GrabTest(unittest.TestCase):
         sent = [(code, value) for _, code, value in self.grab.out.events]
         self.assertEqual(sent, [(ESC, 1), (ESC, 0)])
 
+    def test_the_chosen_button_reaches_apps_as_home(self):
+        chosen = [127]
+        self.addCleanup(setattr, keylock, 'home_code', keylock.home_code)
+        keylock.home_code = lambda path=None: chosen[0]
+        self.grab.update()
+        self.send(127, 1)
+        self.send(127, 0)
+        chosen[0] = None
+        self.send(127, 1)
+        chosen[0] = 127                             # chosen while it was held
+        self.send(127, 0)
+        sent = [(code, value) for _, code, value in self.grab.out.events]
+        self.assertEqual(sent, [(HOMEPAGE, 1), (HOMEPAGE, 0), (127, 1), (127, 0)])
+
     def test_a_remote_part_with_only_back_is_locked_too(self):
         self.assertTrue(keylock.is_keyboard([158, HOMEPAGE], [32], 'Remote Consumer Control'))
 

@@ -113,6 +113,12 @@ With `--system`, these work over any app:
 | Menu, held | On-screen keyboard |
 | Back | Reaches the app as Esc, which is what most apps go back with (also in games) |
 
+Any other button can work as Home too: **Settings > Remotes and accessories > Home**. It
+then stops doing what it did. When a button is already in use, the launcher asks first, and
+the previous action loses it (the buttons needed to move around cannot be taken). A remote left without Menu still has it: in the launcher,
+holding OK opens the options of an item, and **Hold OK as Menu in apps** (same page, off by
+default) opens the keyboard or the game menu. The app also gets that OK press.
+
 Some remotes send Home by themselves when Back is held, and only for an instant: with them,
 close an app from its **Options** on the home screen.
 
@@ -137,7 +143,7 @@ Search finds your apps:
 
 Apps from Flathub, installed for your user. No password, no terminal.
 
-- **Integrated**: the apps the launcher does more with, such as VacuumTube, which brings
+- **Integrated**: the apps the launcher does more with, such as YouTube (VacuumTube), which brings
   YouTube to the home screen.
 - **Popular, Video, Music, Games**: the most installed ones.
 - **Installed** and **Search**.
@@ -146,7 +152,7 @@ OK on an app to install, open or remove it.
 
 ## YouTube
 
-1. Install **VacuumTube** from the store.
+1. Install **YouTube** (the VacuumTube app) from the store.
 2. Open it and sign in.
 
 The home screen then shows your recommendations and subscriptions. Turn the rows off in

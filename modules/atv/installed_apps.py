@@ -127,6 +127,11 @@ def parse_desktop(path, lang_keys):
     }
 
 
+def shown_name(name, command):
+    """VacuumTube is shown as YouTube, which is what it opens. A name the user gave stays."""
+    return 'YouTube' if name == 'VacuumTube' and 'vacuumtube' in command.lower() else name
+
+
 def scan_installed():
     """Return a list of installed apps sorted by name (deduplicated by desktop id)."""
     lang_keys = _lang_keys()
@@ -153,7 +158,10 @@ def scan_installed():
             continue
         seen.add(k)
         out.append(a)
-    return out
+    # after the duplicates: another app called YouTube must not hide it
+    for a in out:
+        a['name'] = shown_name(a['name'], a['path'])
+    return sorted(out, key=lambda a: a['name'].lower())
 
 
 def is_same_app(launcher_app, installed):

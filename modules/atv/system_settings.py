@@ -15,10 +15,10 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QLocale, QObject, QTimer, pyqtSignal, pyqtSlot
 
 from modules import update_progress, updater
-from modules.i18n import tr
+from modules.i18n import LANGUAGE, tr
 from modules.atv.panel import Page, Item
 
 SYSTEM_UPDATE_UNIT = 'freetvlauncher-system-update.service'
@@ -320,12 +320,12 @@ def bt_device_page(L, d, parent):
 
     def disconnect():
         B.act(L, parent, mac, name, tr('Disconnecting…'), [(['disconnect', mac], 10, None)],
-              '{name} desconectado', tr('Could not disconnect {name}'), icon='link_off')
+              tr('{name} disconnected'), tr('Could not disconnect {name}'), icon='link_off')
         L.panel.pop()
 
     def forget():
         B.act(L, parent, mac, name, tr('Forgetting…'), [(['remove', mac], 10, None)],
-              '{name} olvidado', tr('Could not forget {name}'), icon='delete')
+              tr('{name} forgotten'), tr('Could not forget {name}'), icon='delete')
         L.panel.pop()
 
     def build():
@@ -412,7 +412,7 @@ def _hdmi_formats(dev):
         else:
             label = tr('Stereo')
         if 'extra' in n:
-            label += ' (otra salida HDMI)'
+            label += f" ({tr('another HDMI output')})"
         out.append((p.get('index'), label))
     return out
 
@@ -515,7 +515,7 @@ def display_state():
 
 def _hz(r):
     s = f'{r:.3f}'.rstrip('0').rstrip('.')
-    return {'23.98': '23,976', '29.97': '29,97', '59.94': '59,94'}.get(s, s.replace('.', ',')) + ' Hz'
+    return {'23.98': '23.976'}.get(s, s).replace('.', QLocale(LANGUAGE).decimalPoint()) + ' Hz'
 
 
 def _res_label(w, h):
@@ -575,7 +575,7 @@ def try_display_change(L, label, apply_args, revert_args, restart_on_keep=False,
         state['done'] = True
         timer.stop()
         if keep:
-            L.toast(f'{label}: guardado', 'check_circle')
+            L.toast(tr('{0}: saved').format(label), 'check_circle')
             if restart_on_keep:
                 L.toast(tr('Adjusting to the new resolution…'), 'display', 3000)
                 QTimer.singleShot(1500, L.restart_launcher)
@@ -622,7 +622,7 @@ def display_page(L):
             items.append(Item('toggle', 'HDR', tr('Needs TV support'), icon='hdr',
                               value=lambda: st['hdr'],
                               on=lambda: try_display_change(
-                                  L, 'HDR ' + ('desactivado' if st['hdr'] else 'activado'),
+                                  L, tr('HDR off') if st['hdr'] else tr('HDR on'),
                                   [f"output.{st['name']}.hdr.{'disable' if st['hdr'] else 'enable'}"],
                                   [f"output.{st['name']}.hdr.{'enable' if st['hdr'] else 'disable'}"])))
         items += [
@@ -803,7 +803,7 @@ class Updates:
         if not cls.info['checked']:
             return tr('Apps, system and FreeTVLauncher')
         n = cls.total()
-        return f'{n} disponible' + ('s' if n != 1 else '') if n else tr('Everything is up to date')
+        return tr('Updates available: {0}').format(n) if n else tr('Everything is up to date')
 
     @classmethod
     def check(cls, then=None):

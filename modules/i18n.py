@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 LOCALES_DIR = Path(__file__).resolve().parent.parent / 'locales'
-CONFIG_FILE = Path.home() / '.config' / 'FreeTVLauncher' / 'launcher_apps.json'
+CONFIG_FILE = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'FreeTVLauncher' / 'launcher_apps.json'
 
 
 def _read(path):

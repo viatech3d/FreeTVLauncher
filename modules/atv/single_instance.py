@@ -80,6 +80,11 @@ def close_leftovers(command):
                     os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
+        for pid in pids:                    # frozen, it would not get to close
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except OSError:
+                pass
         if _wait_gone(app_id, 4):
             continue
         print(f"   {app_id} did not exit, killing it")

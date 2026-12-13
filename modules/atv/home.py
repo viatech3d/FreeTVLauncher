@@ -166,10 +166,21 @@ class HomeScreen(QWidget):
         if self.moving_row and rows[self.row].get('key') != self.moving_row:
             self.moving_row = None
         self.grid_idx = min(self.grid_idx, len(apps))
+        self._check_targets()
         self.a.forget('card')
         self._layout()
         self._update_scroll(animate=False)
         self.update()
+
+    def _check_targets(self):
+        """The menu and the app being moved go by position: drop them if it is now another's."""
+        items = self.rows[self.row]['items'] if self.tab == 0 else range(len(self.apps()))
+        if self.menu and isinstance(self.menu['item'], int):
+            i = self.menu['item']
+            if i not in items or self.app(i) is not self.menu['app']:
+                self.menu = None
+        if self.moving is not None and (self.moving not in items or self.moving >= len(self.apps())):
+            self.moving = None
 
     def _unlisted(self):
         """Open apps that are not in the list (a video, a system settings page)."""
@@ -1020,7 +1031,8 @@ class HomeScreen(QWidget):
         y = rect.bottom() + s(52)
         if y + mh > self.height() - s(24):
             y = rect.top() - mh - s(24)
-        self.menu = {'items': items, 'idx': 0, 'rect': QRectF(x, max(s(24), y), mw, mh), 'item': item}
+        self.menu = {'items': items, 'idx': 0, 'rect': QRectF(x, max(s(24), y), mw, mh), 'item': item,
+                     'app': self.app(item) if isinstance(item, int) else None}
         self._sound('select')
         self.update()
 

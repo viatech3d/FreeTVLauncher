@@ -17,6 +17,7 @@ import platform
 import os
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget
@@ -74,8 +75,8 @@ from modules.atv.splash_overlay import SplashOverlay
 from modules.atv.gamepad import Gamepad
 from modules.atv.services import Volume, VolumeWatcher, MediaWatcher, ControlServer, Watchdog, runtime_dir, tell_systemd
 from modules.atv.youtube import YouTubeFeed
-from modules.atv import single_instance
-from modules.atv.system_settings import Updates, SelfUpdate, Bluetooth
+from modules.atv import installed_apps, single_instance
+from modules.atv.system_settings import Updates, SelfUpdate, Bluetooth, _bg
 from modules.atv import settings as atv_settings
 from modules.atv.store_screen import StoreScreen
 from modules.atv.games import GamesScreen, GameMenu
@@ -186,6 +187,7 @@ class FreeTVLauncher(QMainWindow):
         self.config_data = self.load_config()
         self.apps = self.config_data.get('apps', [])
         self._move_desktop_tile()
+        self._name_youtube()
         self.desktop_open = False
         self.screen_corners = kiosk.ScreenCorners(USER_DATA_DIR)
         self._panels_hidden = None      # not known: the launcher before this one may have left them hidden
@@ -205,6 +207,7 @@ class FreeTVLauncher(QMainWindow):
         self.front = None                  # pid of the app on screen or last used
         self._key_thread, self._save_stop = None, threading.Event()     # saving or loading a state
         self.frozen = {}                   # pid -> processes stopped in the background
+        self._freeze_later = False         # apps to stop once the launcher is in front
         self._thaw_leftovers()
         self.adopted = set()               # opened before a restart of the launcher
         self.process_check_timer = None
@@ -380,7 +383,7 @@ class FreeTVLauncher(QMainWindow):
             bm.resize_to_parent()
 
     def _refocus_home(self):
-        if self.desktop_open:
+        if self.desktop_open or not self.inputs_enabled:     # an app has the screen
             return
         self.home.update()
         if self.panel.is_open:
@@ -539,6 +542,15 @@ class FreeTVLauncher(QMainWindow):
         """The desktop is opened from Settings: take an old app tile out of the list."""
         self.apps[:] = [a for a in self.apps if 'plasmashell' not in a.get('path', '')]
 
+    def _name_youtube(self):
+        """Lists made before VacuumTube was shown as YouTube."""
+        for app in self.apps:
+            name = installed_apps.shown_name(app.get('name', ''), app.get('path', ''))
+            if name != app.get('name', ''):
+                app['name'] = name
+                recents = [name if n == 'VacuumTube' else n for n in self.config_data.get('recents', [])]
+                self.config_data['recents'] = list(dict.fromkeys(recents))
+
     def save_config(self):
         """Writes the config preserving every key (atomic write)."""
         data = dict(self.config_data)
@@ -565,7 +577,7 @@ class FreeTVLauncher(QMainWindow):
             pass
         self.config_data = data
         tmp = Path(str(self.config_file) + '.tmp')
-        with open(tmp, 'w') as f:
+        with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, self.config_file)
 
@@ -841,6 +853,10 @@ class FreeTVLauncher(QMainWindow):
             self._save_stop.set()
             QTimer.singleShot(100, self._freeze_apps)
             return
+        # the app may still have the screen: stopped there it would look hung, with no way out
+        self._freeze_later = self.inputs_enabled and not self.isActiveWindow()
+        if self._freeze_later:              # once the launcher has the focus
+            return
         for pid, app in self.running.items():
             on_screen = pid == self.front and not self.inputs_enabled
             if pid not in self.frozen and not on_screen:
@@ -872,6 +888,7 @@ class FreeTVLauncher(QMainWindow):
         except (OSError, ValueError):
             return
         for pid, name, path, *more in saved:
+            name = installed_apps.shown_name(name, path)
             app = next((a for a in self.apps if a.get('name') == name and a.get('path') == path),
                        {'name': name, 'path': path, **(more[0] if more else {})})
             if running.process_ids(pid, app):
@@ -1416,6 +1433,10 @@ class FreeTVLauncher(QMainWindow):
         if in_front:
             QTimer.singleShot(100, self._refocus_home)
 
+    def _app_still_in_front(self):
+        """Home was pressed, but the launcher could not take the screen from the app."""
+        return self.front in self.running and self.front not in self.frozen and not self.isActiveWindow()
+
     def _bring_front(self):
         """Show the launcher while the apps keep running (Home)."""
         self.game_menu.hide()
@@ -1494,7 +1515,6 @@ class FreeTVLauncher(QMainWindow):
     def _take_focus_back(self):
         self._unfocused = 0
         window.bring_back(self)
-        app_window.raise_launcher()
 
     def _guard_focus(self):
         """The keyboard cannot be locked while a key is held: right after desktop mode, an
@@ -1665,6 +1685,8 @@ class FreeTVLauncher(QMainWindow):
         # Home and the like wait for the password dialog; the ways to the desktop do not
         if cmd not in ('desktop', 'desktop-ask') and not self.desktop_open and kiosk.password_prompt():
             return
+        if cmd in ('home', 'quick') and time.monotonic() < getattr(self, 'ignore_home_until', 0):
+            return                              # the button just chosen in Settings, not a Home
         if cmd == 'show':                       # Home over an app: launcher on top, apps keep running
             if self.desktop_open:
                 self.close_desktop()
@@ -1678,7 +1700,7 @@ class FreeTVLauncher(QMainWindow):
         elif cmd == 'close':                    # Home held over an app: close it
             if self.desktop_open:
                 self.close_desktop()
-            elif not self.inputs_enabled:
+            elif not self.inputs_enabled or self._app_still_in_front():
                 self.close_app()
             else:
                 window.bring_back(self)
@@ -1721,6 +1743,9 @@ class FreeTVLauncher(QMainWindow):
         super().changeEvent(ev)
         if ev.type() == QEvent.Type.ActivationChange:
             if self.isActiveWindow():
+                if self._freeze_later:
+                    self._freeze_later = False
+                    QTimer.singleShot(0, self._freeze_apps)
                 if self.panel.is_open:
                     self.panel.setFocus()
                 elif self.search.isVisible():
@@ -1757,20 +1782,20 @@ class FreeTVLauncher(QMainWindow):
             self.toast(tr('Refreshing YouTube suggestions…'), 'refresh')
 
     def youtube_app(self):
+        """The YouTube app of the list, else the one installed on this computer."""
         for a in self.apps:
             if 'rocks.shy.vacuumtube' in a.get('path', '').lower():
                 return a
-        return None
+        found = next((a for a in installed_apps.scan_installed()
+                      if a['desktop_id'].lower() == 'rocks.shy.vacuumtube.desktop'), None)
+        return found and {'name': 'YouTube', 'path': found['path'], 'category': 'Media'}
 
     def open_youtube_video(self, video):
         url = f"https://www.youtube.com/watch?v={video['id']}"
         app = self.youtube_app()
         if app is None:
-            base = '/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=startvacuumtube --file-forwarding rocks.shy.VacuumTube @@u  @@'
-            if not shutil.which('flatpak') or not os.path.exists('/var/lib/flatpak/app/rocks.shy.VacuumTube'):
-                self.toast(tr('Install YouTube (VacuumTube) to watch videos'), 'info', 4000)
-                return
-            app = {'name': 'YouTube', 'path': base, 'category': 'Media'}
+            self.toast(tr('Install YouTube to watch videos'), 'info', 4000)
+            return
         path = app['path']
         if '@@u' in path:
             cmd = path.replace('@@u  @@', f'@@u {url} @@').replace('@@u @@', f'@@u {url} @@')
@@ -1800,7 +1825,6 @@ class FreeTVLauncher(QMainWindow):
     def _fetch_media_art(self, url):
         if not url.startswith('http') or url in self._media_art:
             return
-        import threading
         import hashlib
         import urllib.request
         dst = CACHE_DIR / 'media_art' / (hashlib.md5(url.encode()).hexdigest() + '.img')
@@ -1811,10 +1835,9 @@ class FreeTVLauncher(QMainWindow):
                 if not dst.exists():
                     dst.write_bytes(urllib.request.urlopen(url, timeout=8).read())
                 self._media_art[url] = str(dst)
-                QTimer.singleShot(0, self.home.update)
             except Exception as e:
                 print(f"[media] art: {e}")
-        threading.Thread(target=work, daemon=True).start()
+        _bg(work, lambda _: self.home.update())
 
     def media_command(self, action):
         m = self.media.current
@@ -2041,7 +2064,13 @@ class FreeTVLauncher(QMainWindow):
         event.accept()
 
 
+def keep_going(kind, error, trace):
+    """An error in a timer or a key: PyQt would end the whole launcher for it."""
+    print('Error: ' + ''.join(traceback.format_exception(kind, error, trace)), file=sys.stderr, flush=True)
+
+
 def main():
+    sys.excepthook = keep_going
     # Shared GL contexts: the mpv video wallpaper is a QOpenGLWidget child of
     # this window; sharing avoids a context switch on every repaint.
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)

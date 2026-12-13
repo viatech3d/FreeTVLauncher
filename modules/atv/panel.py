@@ -826,6 +826,7 @@ class SidePanel(QWidget):
             if not ev.isAutoRepeat():
                 self._capture_timer.stop()
                 self.pop()
+                page.scan_code = ev.nativeScanCode()
                 page.on_key(Qt.Key(key) if not isinstance(key, Qt.Key) else key)
             self.update()
             return
