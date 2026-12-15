@@ -155,9 +155,8 @@ class HomeScreen(QWidget):
                     rows += [{'title': r['title'], 'items': list(r['videos']), 'kind': 'yt', 'key': key}
                              for r in yt.rows if r.get('videos')]
             elif key in provided:
-                if cfg.get('source_rows', {}).get(provided[key][0]['id'], True):
-                    rows.append({'title': provided[key][1]['title'], 'items': list(provided[key][1]['items']),
-                                 'kind': 'yt', 'key': key})
+                rows.append({'title': provided[key][1]['title'], 'items': list(provided[key][1]['items']),
+                             'kind': 'yt', 'key': key})
             elif cfg.get('category_rows', False) and self.L.category_visible(key):
                 idx = self._ordered([i for i, a in enumerate(apps) if self.L.in_category(a, key)], 'cat_order')
                 rows.append({'title': self.L.category_label(key), 'items': idx + [ADD], 'kind': 'cat', 'key': key})

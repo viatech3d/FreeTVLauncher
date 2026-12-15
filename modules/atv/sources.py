@@ -88,6 +88,12 @@ def parse(data):
     return {'id': sid, 'name': _text(data.get('name'), 60) or sid, 'commands': commands, 'rows': rows}
 
 
+def installed(source):
+    """Whether the app that wrote a source is still on this computer."""
+    exes = [c[0] for c in source['commands'].values() if c]
+    return bool(exes) and all(os.access(e, os.X_OK) for e in exes)
+
+
 def argv(source, item):
     """The command that opens a card, or None."""
     cmd = (source or {}).get('commands', {}).get(item.get('action'))
@@ -150,7 +156,7 @@ class SourceFeed(QObject):
                 src = parse(json.loads(f.read_text(encoding='utf-8')))
             except (OSError, ValueError):
                 continue
-            if src and src['rows']:
+            if src and src['rows'] and installed(src):
                 sources[src['id']] = src
         self.sources = sources
         self.updated.emit()

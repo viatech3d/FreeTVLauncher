@@ -52,11 +52,15 @@ class ParseTest(unittest.TestCase):
 
 
 class FeedTest(unittest.TestCase):
+    def test_a_source_of_an_uninstalled_app_is_hidden(self):
+        self.assertFalse(sources.installed(sources.parse(data())))
+        self.assertTrue(sources.installed(sources.parse(data(app={'play': ['/bin/sh', '{target}']}))))
+
     def test_loads_files_and_ignores_broken_ones(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'sources'
             folder.mkdir()
-            (folder / 'a.json').write_text(json.dumps(data()))
+            (folder / 'a.json').write_text(json.dumps(data(app={'play': ['/bin/sh', '{target}']})))
             (folder / 'b.json').write_text('{broken')
             with mock.patch.object(sources.SourceFeed, '_download'), \
                     mock.patch('modules.atv.sources.QTimer.singleShot'):

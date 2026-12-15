@@ -180,8 +180,8 @@ An app can add its own rows to the home screen. It writes a JSON file to
 
 `card` is a 16:9 image (URL or local path). `action` picks `play` or `open`, and `{target}`
 is replaced in that command. Commands start with an absolute path and run without a shell.
-`refresh` is optional: the launcher runs it every few hours to update the file. Each app
-has a switch in Settings > Home screen.
+`refresh` is optional: the launcher runs it every few hours to update the file. The rows
+show while the app is installed.
 
 ## Cast from the phone
 
