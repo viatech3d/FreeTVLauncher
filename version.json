@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "date": "2026-12-13",
   "repo": "viatech3d/FreeTVLauncher",
-  "notes": "Added support for remote sharing"
+  "notes": "Connectivity fix after resuming from a suspended state"
 }

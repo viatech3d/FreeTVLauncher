@@ -881,7 +881,13 @@ def network_summary():
 
 def offline():
     """No way to the internet. False when it cannot be told."""
-    return _run(['nmcli', 'networking', 'connectivity'], timeout=2).strip() in ('none', 'limited', 'portal')
+    ask = ['nmcli', 'networking', 'connectivity']
+    without = ('none', 'limited', 'portal')
+    if _run(ask, timeout=2).strip() not in without:
+        return False
+    # back from sleep, NetworkManager may keep an old 'limited' for ever: have it look again
+    now = _run(ask + ['check'], timeout=2).strip()
+    return not now or now in without
 
 
 def offline_page(L, name, open_anyway):
