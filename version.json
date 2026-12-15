@@ -1,6 +1,6 @@
 {
-  "version": "1.4.1",
-  "date": "2026-12-13",
+  "version": "1.5.0",
+  "date": "2026-12-15",
   "repo": "viatech3d/FreeTVLauncher",
-  "notes": "Connectivity fix after resuming from a suspended state"
+  "notes": "Rows from other apps on Home. Apps can add cards to Home, like YouTube, and open them with OK. Fixed a false \"No internet connection\" after sleep."
 }
