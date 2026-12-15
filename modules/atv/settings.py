@@ -430,10 +430,24 @@ def home_prefs_page(L):
     def flip(key, default):
         return lambda: L.set_option(key, not L.config_data.get(key, default))
 
+    def provided():
+        """One switch for each app that brings its own rows."""
+        feed = getattr(L, 'sources', None)
+        out = []
+        for sid, src in (feed.sources.items() if feed else []):
+            def shown(sid=sid):
+                return L.config_data.get('source_rows', {}).get(sid, True)
+
+            def toggle(sid=sid):
+                L.set_option('source_rows', dict(L.config_data.get('source_rows', {}), **{sid: not shown()}))
+            out.append(Item('toggle', src['name'], None, icon='tv', value=shown, on=toggle))
+        return out
+
     return Page(tr('Home screen'), build=lambda: [
         Item('header', tr('Rows')),
         Item('toggle', tr('Continue'), tr('Row with your recently used apps'), icon='history',
              value=opt('recent_row', False), on=flip('recent_row', False)),
+        *provided(),
         Item('page', tr('Category rows'), tr('One row for each app category'), icon='category',
              page=lambda: category_rows_page(L)),
         Item('header', tr('General')),

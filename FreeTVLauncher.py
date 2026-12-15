@@ -76,6 +76,7 @@ from modules.atv.osd_overlay import VolumeOverlay
 from modules.atv.splash_overlay import SplashOverlay
 from modules.atv.gamepad import Gamepad
 from modules.atv.services import Volume, VolumeWatcher, MediaWatcher, ControlServer, Watchdog, runtime_dir, tell_systemd
+from modules.atv.sources import SourceFeed
 from modules.atv.youtube import YouTubeFeed
 from modules.atv import installed_apps, single_instance
 from modules.atv.system_settings import Updates, SelfUpdate, Bluetooth, _bg
@@ -208,6 +209,7 @@ class FreeTVLauncher(QMainWindow):
         self.art_dir = ART_DIR
 
         self.inputs_enabled = True
+        self._source_apps = {}
         self.running = {}                  # pid (session id) -> app, every open one
         self.front = None                  # pid of the app on screen or last used
         self._key_thread, self._save_stop = None, threading.Event()     # saving or loading a state
@@ -238,6 +240,9 @@ class FreeTVLauncher(QMainWindow):
         self.yt = YouTubeFeed(self, USER_DATA_DIR, CACHE_DIR, self.youtube_settings)
         self.yt.updated.connect(lambda: self.home.rebuild())
         self.yt.thumb_ready.connect(lambda _id: self.home.update())
+        self.sources = SourceFeed(self, USER_DATA_DIR / 'sources', CACHE_DIR)
+        self.sources.updated.connect(lambda: self.home.rebuild())
+        self.sources.image_ready.connect(lambda: self.home.update())
 
         self.cast = cast.Receiver(self)     # what phones send
         self.cast.youtube.connect(self.cast_youtube)
@@ -529,9 +534,10 @@ class FreeTVLauncher(QMainWindow):
         self.save_config()
 
     def home_order(self):
-        """Home rows from top to bottom: '@apps', '@youtube' and category names."""
+        """Home rows from top to bottom: '@apps', rows of other apps ('@src:...'), '@youtube' and category names."""
         cats = self.category_order()
-        valid = ['@apps', '@youtube'] + cats
+        sources = getattr(self, 'sources', None)
+        valid = ['@apps'] + (sources.keys() if sources else []) + ['@youtube'] + cats
         order = [k for k in dict.fromkeys(self.config_data.get('home_rows', [])) if k in valid]
         if not order:
             return valid
@@ -1710,7 +1716,7 @@ class FreeTVLauncher(QMainWindow):
             'wallpaper': self.background_manager.active_mode,
             'app': (self.running.get(self.front) or {}).get('name'),
             'running': [a.get('name') for a in self.running.values()], 'app_in_background': self.app_in_background, 'desktop': self.desktop_open,
-            'youtube': self.yt.source, 'youtube_rows': [r['title'] for r in self.yt.rows],
+            'youtube': self.yt.source, 'youtube_rows': [r['title'] for r in self.yt.rows], 'source_rows': self.sources.keys(),
             'media': (self.media.current or {}).get('title'), 'sleep_timer_min': self.sleep_timer_left(),
             'locked': self.locked, 'apps': len(self.apps),
             'cast': {'services': self.cast.services, 'name': self.cast.state.name, 'error': self.cast.error,
@@ -1854,6 +1860,37 @@ class FreeTVLauncher(QMainWindow):
             else:
                 self.launch_entry(app, extra_command=cmd)
         self._when_online(app.get('name'), play)
+
+    def open_source_item(self, item):
+        """A card of a row that another app provides: run the command it came with."""
+        cmd = self.sources.command(item)
+        if not cmd:
+            return
+        app = self.source_app(cmd[0], self.sources.sources[item['src']]['name'])
+
+        def go():
+            pid = self.pid_of(app)
+            if pid:
+                # already open: the app takes the order itself, a second window would be wrong
+                try:
+                    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, env=self._app_env())
+                except OSError as e:
+                    print(f"Launch error: {e}")
+                    self.toast(tr('Could not open {0}').format(app.get('name')), 'info', 4000)
+                    return
+                self.resume_app(pid)
+            else:
+                self.launch_entry(app, extra_command=shlex.join(cmd))
+        self._when_online(app.get('name'), go)
+
+    def source_app(self, exe, name):
+        """The entry of the list that runs `exe`, else one made for it (kept, so it is found open)."""
+        for a in self.apps:
+            if shlex.split(a.get('path', '') or ' ')[:1] == [exe]:
+                return a
+        made = self._source_apps.setdefault(exe, {'name': name, 'path': shlex.quote(exe), 'category': 'Media'})
+        return made
 
     # ================================================================== from the phone
     def start_cast(self):

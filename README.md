@@ -19,6 +19,7 @@ If you enjoy this project, you can support it on
 - [Home screen](#home-screen)
 - [Store](#store)
 - [YouTube](#youtube)
+- [Rows from other apps](#rows-from-other-apps)
 - [Cast from the phone](#cast-from-the-phone)
 - [Settings](#settings)
 - [Notifications](#notifications)
@@ -159,6 +160,28 @@ OK on an app to install, open or remove it.
 
 The home screen then shows your recommendations and subscriptions. Turn the rows off in
 Settings > YouTube.
+
+## Rows from other apps
+
+An app can add its own rows to the home screen. It writes a JSON file to
+`~/.config/FreeTVLauncher/sources/`; each row shows as cards, like YouTube.
+
+```json
+{"schema": "ftvl.rows/1", "id": "app", "name": "App", "updated": 0,
+ "app": {"play": ["/usr/bin/app", "--play", "{target}"],
+         "open": ["/usr/bin/app", "--open", "{target}"],
+         "refresh": ["/usr/bin/app", "--export"]},
+ "rows": [{"id": "continue", "title": "Continue", "items": [
+   {"id": "a1", "title": "Title", "subtitle": "S1 · E2", "meta": "2024 · Drama",
+    "overview": "Short text.", "card": "https://example.com/card.jpg",
+    "backdrop": "https://example.com/back.jpg", "progress": 0.4,
+    "badge": "New", "action": "play", "target": "a1"}]}]}
+```
+
+`card` is a 16:9 image (URL or local path). `action` picks `play` or `open`, and `{target}`
+is replaced in that command. Commands start with an absolute path and run without a shell.
+`refresh` is optional: the launcher runs it every few hours to update the file. Each app
+has a switch in Settings > Home screen.
 
 ## Cast from the phone
 
