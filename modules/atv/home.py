@@ -64,6 +64,11 @@ def is_video(item):
     return isinstance(item, dict) and 'id' in item and 'title' in item
 
 
+def is_source(item):
+    """A card of a row that another app provides (it is a video-like card too)."""
+    return is_video(item) and 'src' in item
+
+
 class HomeScreen(QWidget):
     request_search = pyqtSignal()
     request_quick_settings = pyqtSignal()
@@ -140,6 +145,7 @@ class HomeScreen(QWidget):
             if rec:
                 rows.append({'title': tr('Continue'), 'items': rec, 'kind': 'recent'})
         yt = getattr(self.L, 'yt', None)
+        provided = {k: (s_, r_) for k, s_, r_ in self._source_rows()}
         for key in self.L.home_order():
             if key == '@apps':
                 favs = self._ordered([i for i, a in enumerate(apps) if self.L.is_favorite(a)], 'fav_order')
@@ -148,6 +154,9 @@ class HomeScreen(QWidget):
                 if yt and cfg.get('youtube_rows', True):
                     rows += [{'title': r['title'], 'items': list(r['videos']), 'kind': 'yt', 'key': key}
                              for r in yt.rows if r.get('videos')]
+            elif key in provided:
+                rows.append({'title': provided[key][1]['title'], 'items': list(provided[key][1]['items']),
+                             'kind': 'yt', 'key': key})
             elif cfg.get('category_rows', False) and self.L.category_visible(key):
                 idx = self._ordered([i for i, a in enumerate(apps) if self.L.in_category(a, key)], 'cat_order')
                 rows.append({'title': self.L.category_label(key), 'items': idx + [ADD], 'kind': 'cat', 'key': key})
@@ -171,6 +180,20 @@ class HomeScreen(QWidget):
         self._layout()
         self._update_scroll(animate=False)
         self.update()
+
+    def _source_rows(self):
+        feed = getattr(self.L, 'sources', None)
+        try:
+            return list(feed.rows()) if feed else []
+        except TypeError:
+            return []
+
+    def _image(self, item, kind='card'):
+        """The picture file of a YouTube or source card, if it is already here."""
+        if is_source(item):
+            return self.L.sources.image_path(item, kind)
+        yt = getattr(self.L, 'yt', None)
+        return yt.thumb_path(item['id']) if yt else None
 
     def _check_targets(self):
         """The menu and the app being moved go by position: drop them if it is now another's."""
@@ -376,8 +399,8 @@ class HomeScreen(QWidget):
     def _paint_backdrop(self, p):
         item = self.focused_item() if self.tab == 0 else None
         path = None
-        if is_video(item) and getattr(self.L, 'yt', None):
-            path = self.L.yt.thumb_path(item['id'])
+        if is_video(item):
+            path = self._image(item, 'backdrop')
         if path != self._backdrop_key:
             self._backdrop_key = path
             self.a.jump('bd', 0.0)
@@ -542,6 +565,11 @@ class HomeScreen(QWidget):
             state = tr('Playing') if m.get('status') == 'Playing' else tr('Paused')
             return (m.get('title') or tr('Playing'), ' · '.join(x for x in (m.get('artist'), m.get('player')) if x),
                     state, None)
+        if is_source(item):
+            title = item['title'] + (f"  ·  {item['subtitle']}" if item.get('subtitle') else '')
+            meta = ' · '.join(x for x in (item.get('meta'), item.get('duration')) if x)
+            over = item.get('overview', '')
+            return title, meta, over if len(over) <= 170 else over[:169].rstrip() + '…', 'video'
         if is_video(item):
             meta = ' · '.join(x for x in (item.get('channel'), item.get('meta'), item.get('duration')) if x)
             return item.get('title', ''), meta, '', 'video'
@@ -724,7 +752,7 @@ class HomeScreen(QWidget):
             draw_icon(p, 'add', circ, theme.lerp_color(theme.TEXT, theme.FOCUS_TEXT, f), px=s(40) * sc)
             name = tr('Add app')
         elif is_video(item):
-            path = self.L.yt.thumb_path(item['id']) if getattr(self.L, 'yt', None) else None
+            path = self._image(item)
             if path:
                 pm = self.art.image(path, tw, th, s(14) * (1.1 if big else 1.0))
                 if big:
@@ -736,7 +764,9 @@ class HomeScreen(QWidget):
                 p.setBrush(theme.SURFACE_2)
                 p.drawRoundedRect(rr, radius, radius)
                 draw_icon(p, 'play', rr, theme.TEXT_3, px=s(56))
-            dur = item.get('duration')
+            if is_source(item):
+                self._paint_source_extras(p, item, rr, f)
+            dur = item.get('duration') if not is_source(item) else ''
             if dur:
                 p.setFont(font(s(17), W.Medium))
                 dw = p.fontMetrics().horizontalAdvance(dur) + s(16)
@@ -782,6 +812,27 @@ class HomeScreen(QWidget):
             p.drawText(QRectF(rr.left() - s(40), rr.bottom() + s(12), rr.width() + s(80), s(32)),
                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                        theme.elide(p, text, rr.width() + s(80)))
+
+    def _paint_source_extras(self, p, item, rr, f):
+        """Progress bar along the bottom and a badge in the corner of a card."""
+        s = self.s
+        p.setPen(Qt.PenStyle.NoPen)
+        if item.get('progress'):
+            bar = QRectF(rr.left() + s(14), rr.bottom() - s(14), rr.width() - s(28), s(5))
+            p.setBrush(QColor(255, 255, 255, 80))
+            p.drawRoundedRect(bar, s(2.5), s(2.5))
+            p.setBrush(QColor('white'))
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * item['progress'], bar.height()),
+                              s(2.5), s(2.5))
+        badge = item.get('badge')
+        if badge:
+            p.setFont(font(s(17), W.Medium))
+            bw = p.fontMetrics().horizontalAdvance(badge) + s(18)
+            br = QRectF(rr.left() + s(10), rr.top() + s(10), min(bw, rr.width() - s(20)), s(28))
+            p.setBrush(QColor(0, 0, 0, 190))
+            p.drawRoundedRect(br, s(6), s(6))
+            p.setPen(QColor('white'))
+            p.drawText(br, Qt.AlignmentFlag.AlignCenter, theme.elide(p, badge, br.width() - s(8)))
 
     # -- apps tab
     def _paint_apps_grid(self, p):
@@ -975,6 +1026,8 @@ class HomeScreen(QWidget):
             self.L.open_add_app(row['key'] if row.get('kind') == 'cat' else None)
         elif item in MEDIA_BTNS:
             self.L.media_command({'m_prev': 'Previous', 'm_play': 'PlayPause', 'm_next': 'Next'}[item])
+        elif is_source(item):
+            self.L.open_source_item(item)
         elif is_video(item):
             self.L.open_youtube_video(item)
         elif isinstance(item, int):
@@ -999,7 +1052,9 @@ class HomeScreen(QWidget):
     def open_menu(self):
         item = self.focused_item()
         s = self.s
-        if is_video(item):
+        if is_source(item):
+            items = [('src_open', tr('Open'), 'play'), ('src_refresh', tr('Refresh now'), 'refresh')]
+        elif is_video(item):
             items = [('watch', tr('Watch on YouTube'), 'play'), ('yt_refresh', tr('Refresh suggestions'), 'refresh'),
                      ('yt_settings', tr('YouTube settings'), 'settings')]
         elif isinstance(item, int):
@@ -1099,6 +1154,10 @@ class HomeScreen(QWidget):
             self.L.open_app_info(item)
         elif action in ('remove', 'fav', 'unfav', 'uncat'):
             self._remove(action, item)
+        elif action == 'src_open':
+            self.L.open_source_item(item)
+        elif action == 'src_refresh':
+            self.L.sources.refresh()
         elif action == 'watch':
             self.L.open_youtube_video(item)
         elif action == 'yt_refresh':
