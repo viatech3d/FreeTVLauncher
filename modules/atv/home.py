@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import QWidget
 
 from modules import store
 from modules.i18n import tr
+from modules.keys import remote_action
 from modules.atv import theme
 from modules.atv.theme import draw_icon, font, with_alpha
 from modules.atv.anim import Animator
@@ -1282,7 +1283,7 @@ class HomeScreen(QWidget):
         elif key in BACK_KEYS:
             if not ev.isAutoRepeat():
                 self._back()
-        elif key in (Qt.Key.Key_F, Qt.Key.Key_Search, Qt.Key.Key_F3, Qt.Key.Key_Slash):
+        elif key in (Qt.Key.Key_F, Qt.Key.Key_F3, Qt.Key.Key_Slash):
             self.request_search.emit()
         elif key == Qt.Key.Key_S:
             self.request_quick_settings.emit()
@@ -1306,10 +1307,28 @@ class HomeScreen(QWidget):
                 self.moving = it
         elif key == Qt.Key.Key_Tab:
             self._select_tab(1 - self.tab)
+        elif not ev.isAutoRepeat() and self._remote_button(remote_action(ev.nativeScanCode())):
+            pass
         else:
             return
         self._update_scroll()
         self.update()
+
+    def _remote_button(self, action):
+        """A TV remote's own button (the ones Qt has no key for). False if it is not one."""
+        if action == 'settings':
+            self.request_quick_settings.emit()
+        elif action == 'options':
+            self.open_menu()
+        elif action == 'home':
+            self.go_home()
+        elif action == 'tab':
+            self._select_tab(1 - self.tab)
+        elif action in ('previous', 'next'):
+            self.L.media_command(action.capitalize())
+        else:
+            return False
+        return True
 
     def keyReleaseEvent(self, ev: QKeyEvent):
         if ev.isAutoRepeat():

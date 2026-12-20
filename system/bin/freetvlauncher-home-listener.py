@@ -13,6 +13,8 @@ remote / multimedia keyboard (hot-plug rescanned every 10 s).
   Menu, short press  - launcher in front: nothing here (the launcher shows app options)
                      - an app in front: Play/Pause on any MPRIS player
   Menu, long press   - an app in front: game menu, or on-screen keyboard (X11 apps)
+  Input (a remote's  - to the desktop, and back from it
+  source button)
 
 While the launcher asks for it, the shortcuts that would leave it are kept
 from the desktop (freetvlauncher-keylock.py). Ctrl+Alt+Esc held 5 s asks for
@@ -56,6 +58,7 @@ ACCELEROMETER = 0x40        # device property bit: moves on its own
 ABS_NOISE = 0.15            # of the axis range: less is a stick at rest
 KEY_HOMEPAGE = 172
 KEY_COMPOSE = 127
+KEY_UNKNOWN = 240       # what a remote's input-select button is reported as
 OK_CODES = (28, 96, 353)        # Enter, keypad Enter, Select
 LONG_PRESS = 0.7
 SCAN_SECONDS = 2
@@ -87,7 +90,7 @@ def key_caps(path):
         bits = 0
         for i, w in enumerate(reversed(words)):
             bits |= int(w, 16) << (64 * i)
-        return {code for code in (KEY_HOMEPAGE, KEY_COMPOSE) if bits >> code & 1}
+        return {code for code in (KEY_HOMEPAGE, KEY_COMPOSE, KEY_UNKNOWN) if bits >> code & 1}
     except (OSError, ValueError):
         pass
     try:
@@ -96,7 +99,7 @@ def key_caps(path):
             fcntl.ioctl(f, eviocgbit(EV_KEY, len(buf)), buf, True)
     except OSError:
         return set()
-    return {code for code in (KEY_HOMEPAGE, KEY_COMPOSE) if buf[code // 8] & (1 << (code % 8))}
+    return {code for code in (KEY_HOMEPAGE, KEY_COMPOSE, KEY_UNKNOWN) if buf[code // 8] & (1 << (code % 8))}
 
 
 def activity_file():
@@ -292,13 +295,21 @@ class HeldOk(Button):
             ctl('keyboard')
 
 
+class DesktopButton(Button):
+    """A remote's input button: the desktop, and back from it. The launcher decides
+    which, and asks for the PIN when parental control is on."""
+
+    def short(self):
+        ctl('desktop-toggle')
+
+
 class MenuButton(HeldOk):
     def short(self):
         if state() != 'foreground':
             subprocess.run([MEDIAKEY, 'PlayPause'], check=False, timeout=10)
 
 
-home, menu, held_ok = HomeButton(), MenuButton(), HeldOk()
+home, menu, held_ok, desktop = HomeButton(), MenuButton(), HeldOk(), DesktopButton()
 key_filter = keylock.Filter(on_escape=lambda: ctl('desktop-ask')) if keylock else None
 
 
@@ -331,6 +342,9 @@ def button_of(code, caps):
         return home                         # the button chosen in Settings
     if keylock and code in OK_CODES:
         return held_ok if keylock.ok_is_menu() else None
+    if code == KEY_UNKNOWN:
+        # laptops report their unmapped Fn keys this way too: only a remote, which has Home
+        return desktop if KEY_HOMEPAGE in caps and KEY_UNKNOWN in caps else None
     return {KEY_HOMEPAGE: home, KEY_COMPOSE: menu}.get(code) if code in caps else None
 
 

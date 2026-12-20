@@ -22,6 +22,21 @@ ALIASES = {Qt.Key.Key_Menu: 'edit'}
 FIXED = ('navigate_left', 'navigate_right', 'navigate_up', 'navigate_down', 'launch', 'back')
 
 HOMEPAGE = 172
+
+# Buttons many TV remotes have that Qt has no key for, by evdev code (a key
+# event's scan code minus 8): what each does on the home screen
+REMOTE_ACTIONS = {
+    65: 'settings',         # the settings button (reported as F7)
+    66: 'options',          # the options button (reported as F8)
+    362: 'home',            # the TV / guide button
+    402: 'tab', 403: 'tab',                         # channel up, down
+    168: 'previous', 208: 'next',                   # rewind, fast forward
+}
+
+
+def remote_action(scan_code):
+    """What a remote button does on the home screen, or None."""
+    return REMOTE_ACTIONS.get(scan_code - 8)
 # evdev codes that move around the launcher or switch off: never Home
 NEEDED = {1, 14, 28, 96, 103, 105, 106, 108, 116, 158, 353}
 

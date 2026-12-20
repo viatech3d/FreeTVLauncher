@@ -154,6 +154,13 @@ class GrabTest(unittest.TestCase):
         sent = [(code, value) for _, code, value in self.grab.out.events]
         self.assertEqual(sent, [(ESC, 1), (ESC, 0)])
 
+    def test_the_select_button_of_a_remote_reaches_apps_as_enter(self):
+        self.grab.update()
+        self.send(353, 1)
+        self.send(353, 0)
+        sent = [(code, value) for _, code, value in self.grab.out.events]
+        self.assertEqual(sent, [(28, 1), (28, 0)])
+
     def test_the_chosen_button_reaches_apps_as_home(self):
         chosen = [127]
         self.addCleanup(setattr, keylock, 'home_code', keylock.home_code)
