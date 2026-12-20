@@ -118,6 +118,22 @@ class Filter:
         self.passed = {}            # device -> keys whose press went through
         self.on_escape = on_escape
         self._timer = None
+        self.readers = {}           # device -> the keys its kernel says are down
+
+    def watch(self, device, keys_down):
+        """A release can be lost (asleep, out of range, events dropped): what the kernel
+        says is down is asked before each press, so no key stays held here for ever."""
+        with self.lock:
+            self.readers[device] = keys_down
+
+    def _settle(self):
+        for device, keys_down in list(self.readers.items()):
+            try:
+                really = keys_down()
+            except OSError:
+                continue
+            if device in self.down:
+                self.down[device] &= really
 
     def key(self, device, code, value):
         """True if this event may reach the desktop."""
@@ -125,6 +141,7 @@ class Filter:
             down = self.down.setdefault(device, set())
             passed = self.passed.setdefault(device, set())
             if value == 1:
+                self._settle()
                 held = set().union(*self.down.values())
                 down.add(code)
                 ok = not blocked(code, held, down - {code})
@@ -143,6 +160,7 @@ class Filter:
         with self.lock:
             self.down.pop(device, None)
             self.passed.pop(device, None)
+            self.readers.pop(device, None)
             self._watch_escape()
 
     def passed_keys(self, device):
@@ -237,6 +255,7 @@ class Grab:
         self.grabbed = False
         self.failed = False
         self.sent = {}              # key held -> what it was repeated as
+        filter_.watch(path, self.keys_down)
 
     def repeated_as(self, code, value):
         """A remote's Back as Esc, its Select as Enter and the chosen button as Home. The release
@@ -267,9 +286,14 @@ class Grab:
                 self.release()
 
     def _keys_held(self):
+        return bool(self.keys_down())
+
+    def keys_down(self):
+        """The keys down on the device, as they are repeated."""
         buf = bytearray(96)
         self.ioctl(self.device, (2 << 30) | (len(buf) << 16) | (ord('E') << 8) | 0x18, buf, True)
-        return any(buf)
+        return {self.sent.get(code, code) for code in
+                (i * 8 + b for i, byte in enumerate(buf) if byte for b in range(8) if byte >> b & 1)}
 
     def release(self):
         for code in self.filter.passed_keys(self.path):         # nothing left stuck down

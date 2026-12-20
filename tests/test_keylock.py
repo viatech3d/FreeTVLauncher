@@ -137,15 +137,39 @@ class GrabTest(unittest.TestCase):
         def ioctl(device, request, arg=0, mutate=True):
             if request == keylock.EVIOCGRAB:
                 self.grabs.append(arg)
-            elif self.held:
-                arg[0] = 1
+            else:                               # the keys down, as the kernel tells
+                for code in self.down:
+                    arg[code // 8] |= 1 << code % 8
+                if self.held:
+                    arg[0] = 1
+        self.down = set()
         self.grab = keylock.Grab('kb', None, keylock.Filter(), make=Out, wanted=lambda: self.want, ioctl=ioctl)
         self.addCleanup(setattr, keylock.time, 'sleep', time.sleep)
         keylock.time.sleep = lambda s: None
 
     def send(self, code, value):
+        (self.down.add if value else self.down.discard)(code)
         data = struct.pack(keylock.EVENT_FORMAT, 0, 0, keylock.EV_KEY, code, value)
         self.grab.event(data, keylock.EV_KEY, code, value)
+
+    def test_a_lost_release_on_another_keyboard_does_not_block_escape(self):
+        f = keylock.Filter()
+        really = {'kb': {keylock.LEFTALT}}
+        f.watch('kb', lambda: really['kb'])
+        f.watch('remote', lambda: {158})
+        f.key('kb', keylock.LEFTALT, 1)
+        self.assertFalse(f.key('remote', ESC, 1))       # Alt+Esc while Alt is held
+        f.key('remote', ESC, 0)
+        really['kb'] = set()                            # its release never came
+        self.assertTrue(f.key('remote', ESC, 1))
+
+    def test_a_reader_that_fails_keeps_what_was_known(self):
+        f = keylock.Filter()
+        def gone():
+            raise OSError
+        f.watch('kb', gone)
+        f.key('kb', keylock.LEFTALT, 1)
+        self.assertFalse(f.key('remote', ESC, 1))
 
     def test_the_back_button_of_a_remote_reaches_apps_as_escape(self):
         self.grab.update()
