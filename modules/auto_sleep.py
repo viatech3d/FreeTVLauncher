@@ -21,7 +21,8 @@ import time
 from array import array
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtDBus import QDBusConnection
 
 from modules.desktop_settings import DesktopLock, DesktopPowerButton, DesktopSleep, attempt as _try, run as _run
 
@@ -188,6 +189,14 @@ class AutoSleep(QObject):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.tick)
         self._timer.start(TICK_MS)
+        # told at once on waking: the tick alone could notice it up to TICK_MS late
+        QDBusConnection.systemBus().connect('org.freedesktop.login1', '/org/freedesktop/login1',
+                                            'org.freedesktop.login1.Manager', 'PrepareForSleep', self._sleeping)
+
+    @pyqtSlot(bool)
+    def _sleeping(self, going):
+        if not going:
+            self.tick()
 
     @staticmethod
     def _slept_so_far():

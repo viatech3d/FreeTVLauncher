@@ -85,6 +85,7 @@ from modules.atv.store_screen import StoreScreen
 from modules.atv.games import GamesScreen, GameMenu
 from modules.atv import games_settings
 from modules.atv import notifications, system_settings
+from modules import remote_wake
 from modules.atv.games_workers import MainCall, CoverWorker as GameCoverWorker, BiosWorker
 
 # what the launcher ignores while a password is asked for
@@ -292,6 +293,12 @@ class FreeTVLauncher(QMainWindow):
                                     self._working, self._silent_processes,
                                     self._screensaver_minutes, self._screensaver_over_app)
         self.auto_sleep.resumed.connect(self._on_resume)
+        self.remote_wake = remote_wake.RemoteWake(
+            self,
+            lambda s: self.toast(tr('Connecting the remote…') + '\n' + tr('Do not press any button · {0} s').format(s),
+                                 'bluetooth_searching', 2000),
+            lambda: self.toast(tr('Remote ready: press a button'), 'bluetooth', 30000),
+            lambda: self.toast(tr('Remote connected'), 'bluetooth_connected', 3000))
         self.auto_sleep.set_minutes(self.config_data.get('auto_sleep_minutes', AUTO_SLEEP_DEFAULT))
 
         self.gamepad = Gamepad(self, on_connect=self._on_gamepad, on_volume=lambda d: self.change_volume(d))
@@ -2174,6 +2181,7 @@ class FreeTVLauncher(QMainWindow):
             self.set_sleep_timer(0)
         self.note_activity()
         self.cast.refresh()
+        _bg(system_settings.waking_remote, lambda mac: mac and self.remote_wake.watch(mac))
 
     # ================================================================== power
     def power_action(self, action):

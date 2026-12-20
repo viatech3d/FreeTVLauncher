@@ -130,6 +130,15 @@ def _bt_info(mac):
     return info
 
 
+def waking_remote():
+    """A paired Bluetooth remote not connected yet, by its address, else None."""
+    connected = _bt_list('Connected')
+    for mac in _bt_list('Paired'):
+        if mac not in connected and _bt_info(mac).get('Appearance', '').startswith('0x0180'):
+            return mac
+    return None
+
+
 def bt_state():
     """Snapshot of the adapter and devices (slow-ish: run it in a worker)."""
     show = _run(['bluetoothctl', 'show'])

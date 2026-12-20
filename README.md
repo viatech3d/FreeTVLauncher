@@ -131,6 +131,8 @@ Some remotes send Home by themselves when Back is held, and only for an instant:
 close an app from its **Options** on the home screen.
 
 The power button, of the computer or of the remote, suspends while the launcher runs.
+Some Bluetooth remotes need a few seconds after waking the computer with Power. The launcher
+counts them down and says when the remote is ready; pressing earlier makes it take longer.
 Without an internet connection, opening an app asks first.
 
 ## Home screen

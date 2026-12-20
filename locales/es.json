@@ -837,5 +837,9 @@
  "Allow it in the firewall": "Permitir en el cortafuegos",
  "Done. Press OK to repeat it": "Hecho. Pulsa OK para repetirlo",
  "On the phone, open a video and tap the cast icon. Netflix, Disney+ and the screen of the phone cannot be received.": "En el móvil, abre un vídeo y toca el icono de enviar. No se puede recibir Netflix, Disney+ ni la pantalla del móvil.",
- "Cast from the phone": "Enviar desde el móvil"
+ "Cast from the phone": "Enviar desde el móvil",
+ "Connecting the remote…": "Conectando el mando…",
+ "Remote connected": "Mando conectado",
+ "Do not press any button · {0} s": "No pulses ningún botón · {0} s",
+ "Remote ready: press a button": "Mando listo: pulsa un botón"
 }
