@@ -56,8 +56,10 @@ class Item:
         return value
 
     def __init__(self, kind, title='', subtitle=None, icon=None, on=None, value=None,
-                 enabled=True, page=None, danger=False, keep_open=False, step=5, when='', dismiss=None):
+                 enabled=True, page=None, danger=False, keep_open=False, step=5, when='', dismiss=None,
+                 key=None):
         self.kind = kind
+        self.key = key          # what it is, in a list that changes by itself: the focus follows it
         self.title = title
         self._subtitle = subtitle
         self.icon = icon
@@ -97,6 +99,8 @@ class Item:
 
 
 class Page:
+    home_key = None         # the item to focus when the focused one is gone
+
     def __init__(self, title, items=None, build=None, desc=None, breadcrumb=None, on_leave=None):
         self.title = title
         self._items = items or []
@@ -110,6 +114,7 @@ class Page:
         self.refresh()
 
     def refresh(self):
+        key = self.items[self.idx].key if self.idx < len(self.items) else None
         if self.build:
             try:
                 self.items = list(self.build())
@@ -120,6 +125,10 @@ class Page:
             self.items = list(self._items)
         if not self.items:
             self.items = [Item('info', tr('No items'), None)]
+        if key is not None:
+            # gone: to the page's own choice, never to whatever took its place
+            at = {it.key: i for i, it in enumerate(self.items) if it.key is not None}
+            self.idx = at.get(key, at.get(self.home_key, 0))
         self.idx = min(self.idx, len(self.items) - 1)
         if not self.items[self.idx].focusable:
             self.idx = next((i for i, it in enumerate(self.items) if it.focusable), 0)
