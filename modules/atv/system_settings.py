@@ -102,6 +102,7 @@ def _refresh_if_top(L, page):
 
 
 # ====================================================================== bluetooth
+RETRY_SECONDS = 20
 _MAC = re.compile(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
 _BT_ICONS = {'audio-headset': 'headset', 'audio-headphones': 'headset', 'audio-card': 'speaker',
              'input-gaming': 'gamepad', 'input-keyboard': 'keyboard', 'input-mouse': 'mouse',
@@ -161,6 +162,14 @@ class Bluetooth:
     scanning = False
     busy = {}          # mac -> 'Emparejando…' / 'Conectando…' / …
     _scan_proc = None
+    _seen = []         # macs in the order they showed up: rows do not move while choosing
+    _wanted = None     # the last device asked for: the others stop trying
+
+    @classmethod
+    def keep_order(cls, devices):
+        """The known ones as they were, the new ones at the end."""
+        cls._seen += [d['mac'] for d in devices if d['mac'] not in cls._seen]
+        return sorted(devices, key=lambda d: (not d['connected'], not d['paired'], cls._seen.index(d['mac'])))
 
     @classmethod
     def summary(cls):
@@ -177,7 +186,7 @@ class Bluetooth:
     def reload(cls, then=None):
         def done(st):
             if st is not None:
-                cls.state = st
+                cls.state = {**st, 'devices': cls.keep_order(st['devices'])}
                 cls.loaded = True
             if then:
                 then()
@@ -216,19 +225,70 @@ class Bluetooth:
         cls.scanning = False
 
     @classmethod
-    def act(cls, L, page, mac, name, label, steps, ok_msg, fail_msg, icon='bluetooth_connected'):
-        """Run bluetoothctl commands in order; stops at the first that fails."""
+    def act(cls, L, page, mac, name, label, steps, ok_msg, fail_msg, icon='bluetooth_connected',
+            discover=False):
+        """Run bluetoothctl commands in order; stops at the first that fails.
+        With discover, the adapter keeps scanning and failed steps are tried again."""
         cls.busy[mac] = label
+        cls._wanted = mac
         _refresh_if_top(L, page)
 
-        def work():
-            for cmd, timeout, ok_text in steps:
-                rc, out = _rc(['bluetoothctl', '--timeout', str(timeout)] + cmd, timeout=timeout + 5)
-                if ok_text and ok_text not in out:
-                    return False
-                if not ok_text and rc != 0:
-                    return False
+        def run_step(cmd, timeout, ok_text):
+            """bluetoothctl --timeout sits out the whole timeout even after the
+            command is done, so stop it as soon as the success text shows."""
+            try:
+                flags = ['--timeout', str(timeout)] if ok_text else []
+                p = subprocess.Popen(['bluetoothctl'] + flags + cmd,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            except Exception:
+                return False
+            ok = False
+            try:
+                for line in p.stdout if ok_text else ():
+                    if ok_text in line:
+                        ok = True
+                        break
+                    if 'Failed to' in line or 'not available' in line:
+                        print(f'[bluetooth] {cmd[0]}: {line.strip()}')
+                        break
+                if not ok_text:
+                    ok = p.wait(timeout=timeout + 5) == 0
+            except Exception:
+                ok = False
+            finally:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(3)
+                    except Exception:
+                        p.kill()
+            return ok
+
+        def steps_ok():
+            # some adapters drop several connections in a row before one holds
+            end = time.monotonic() + (RETRY_SECONDS if discover else 0)
+            for step in steps:
+                while not run_step(*step):
+                    if time.monotonic() >= end or cls._wanted != mac:
+                        return False
+                    time.sleep(1)
             return True
+
+        def work():
+            scan = None
+            if discover:
+                cls.stop_scan()
+                try:
+                    scan = subprocess.Popen(['bluetoothctl', '--timeout', '90', 'scan', 'on'],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(1.5)
+                except Exception:
+                    scan = None
+            try:
+                return steps_ok()
+            finally:
+                if scan and scan.poll() is None:
+                    scan.terminate()
 
         def done(ok):
             cls.busy.pop(mac, None)
@@ -258,7 +318,7 @@ def bluetooth_page(L):
             (['pair', d['mac']], 30, 'Pairing successful'),
             (['trust', d['mac']], 5, None),
             (['connect', d['mac']], 20, 'Connection successful'),
-        ], tr('{name} paired and connected'), tr('Could not pair with {name}'))
+        ], tr('{name} paired and connected'), tr('Could not pair with {name}'), discover=True)
 
     def sub(d):
         if d['mac'] in B.busy:
@@ -287,21 +347,22 @@ def bluetooth_page(L):
             items.append(Item('info', tr('Loading…'), None, icon='bluetooth_searching'))
         for d in paired:
             items.append(Item('page', d['name'], (lambda d=d: sub(d)),
-                              icon='bluetooth_connected' if d['connected'] else d['icon'],
+                              icon='bluetooth_connected' if d['connected'] else d['icon'], key=d['mac'],
                               page=(lambda d=d: bt_device_page(L, d, page))))
         if B.loaded and not paired:
             items.append(Item('info', tr('None yet'), tr('Scan to pair a device'), icon='devices'))
         items.append(Item('header', tr('Pair a new device')))
         items.append(Item('action', tr('Scanning…') if B.scanning else tr('Scan for devices'),
                           tr('Put the device in pairing mode'), icon='bluetooth_searching',
-                          on=lambda: B.start_scan(L, page)))
+                          key='scan', on=lambda: B.start_scan(L, page)))
         for d in others:
-            items.append(Item('action', d['name'], (lambda d=d: sub(d)), icon=d['icon'],
+            items.append(Item('action', d['name'], (lambda d=d: sub(d)), icon=d['icon'], key=d['mac'],
                               on=(lambda d=d: None if d['mac'] in B.busy else pair(d))))
         return items
 
     page = Page('Bluetooth', build=build, on_leave=B.stop_scan,
                 desc=tr('Headphones, speakers, gamepads and keyboards.'))
+    page.home_key = 'scan'
     B.reload(lambda: _refresh_if_top(L, page))
     return page
 
