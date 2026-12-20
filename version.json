@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "date": "2026-12-20",
   "repo": "viatech3d/FreeTVLauncher",
-  "notes": "Added support for Orange TV Remote Controller."
+  "notes": "Bugfixes"
 }
