@@ -36,7 +36,6 @@ class RemoteWakeTest(unittest.TestCase):
         self.wake = remote_wake.RemoteWake(None, lambda s: self.said.append(s), lambda: self.said.append('ready'),
                                            lambda: self.said.append('back'), clock=lambda: self.now)
         self.wake.paths = ['/org/bluez/hci0/dev_x']         # as if watching
-        self.wake.woke = self.now
 
     def attempt(self, holds):
         self.wake.connection(True)
@@ -57,15 +56,16 @@ class RemoteWakeTest(unittest.TestCase):
         self.attempt(holds=False)                   # 2 s after waking
         self.wait(4)
         self.attempt(holds=False)
-        self.wait(8)
+        self.wait(12)
         self.attempt(holds=True)
-        self.assertEqual(self.said, [11, 10, 9, 8, 7, 7, 6, 5, 4, 3, 2, 1, 'ready', 'back'])
+        self.assertEqual(self.said, [15, 14, 13, 12, 11, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 'ready', 'back'])
         self.assertEqual(self.wake.paths, [])
 
     def test_pressed_while_waking_the_count_goes_up(self):
-        self.wait(12)
-        self.attempt(holds=False)                   # the wake signal is over, yet it failed again
-        self.assertEqual(self.said, [3])
+        self.attempt(holds=False)
+        self.wait(15)
+        self.attempt(holds=False)                   # the count is over, yet it failed again
+        self.assertEqual(self.said[-3:], [1, 'ready', 3])
 
     def test_a_remote_back_at_once_says_nothing(self):
         self.attempt(holds=True)

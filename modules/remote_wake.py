@@ -1,6 +1,6 @@
 """A Bluetooth remote that woke the computer.
 
-Some remotes send a wake signal for about 13 seconds after Power and refuse to
+Some remotes send a wake signal for some seconds after Power and refuse to
 connect meanwhile; pressing a button then starts it again. While the computer
 fails to connect to one, the launcher counts down the seconds left and asks
 not to press anything; then says it is ready, and once more when it is back.
@@ -14,7 +14,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSlot
 from PyQt6.QtDBus import QDBusConnection, QDBusMessage
 
 WATCH_S = 180           # after waking; then a remote that was not used is no longer awaited
-WAKE_S = 13             # how long the wake signal lasts, from waking
+WAKE_S = 15             # the count, from the first failed attempt: its wake signal lasts about 13 s
 QUIET_S = 3             # its failed attempts come every 2 s: this long without one, it is over
 HOLD_MS = 1500          # a connection that lasts this long is not one more failed attempt
 
@@ -34,7 +34,7 @@ class RemoteWake(QObject):
         super().__init__(parent)
         self.waiting, self.ready, self.back, self.clock = waiting, ready, back, clock
         self.paths = []
-        self.woke = self.until = 0.0
+        self.first = self.until = 0.0
         self.failed = self.said_ready = False
         self._held = QTimer(self, singleShot=True, interval=HOLD_MS, timeout=self._connected)
         self._tick = QTimer(self, interval=1000, timeout=self.tick)
@@ -50,7 +50,6 @@ class RemoteWake(QObject):
                 self.paths.append(path)
         if self.paths:
             print('[remote] watching it after waking', flush=True)
-            self.woke = self.clock()
             self._end.start()
 
     def stop(self):
@@ -78,12 +77,13 @@ class RemoteWake(QObject):
 
     def _failed_once(self):
         # pressed meanwhile, it starts again: the count goes up rather than lie
-        self.until = max(self.woke + WAKE_S, self.clock() + QUIET_S)
-        self.said_ready = False
         if not self.failed:
             self.failed = True
+            self.first = self.clock()
             print('[remote] still waking: connecting', flush=True)
             self._tick.start()
+        self.until = max(self.first + WAKE_S, self.clock() + QUIET_S)
+        self.said_ready = False
         self.tick()
 
     def left(self):
