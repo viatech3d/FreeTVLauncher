@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location('listener', SOURCE)
 listener = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(listener)
 
-HOME, MENU, OK = 172, 127, 28
+HOME, MENU, OK, INPUT = 172, 127, 28, 240
 
 
 class RemoteButtonsTest(unittest.TestCase):
@@ -29,6 +29,7 @@ class RemoteButtonsTest(unittest.TestCase):
                 'open_device': lambda path: open(r, 'rb', buffering=0),
                 'still_down': lambda path, code: code in self.down,
                 'home': listener.HomeButton(), 'menu': listener.MenuButton(), 'held_ok': listener.HeldOk(),
+                'desktop': listener.DesktopButton(),
                 'activity': mock.Mock()}.items():
             self.patch(listener, name, value)
         self.patch(listener.subprocess, 'run', lambda command, **_: self.sent.append(command[-1]))
@@ -36,7 +37,7 @@ class RemoteButtonsTest(unittest.TestCase):
         self.patch(listener.keylock, 'home_code', lambda path=None: self.chosen)
         self.patch(listener.keylock, 'ok_is_menu', lambda path=None: self.hold_ok)
         threading.Thread(target=listener.work, daemon=True).start()
-        threading.Thread(target=listener.watch, args=('/dev/input/x', {HOME, MENU}, set()), daemon=True).start()
+        threading.Thread(target=listener.watch, args=('/dev/input/x', {HOME, MENU, INPUT}, set()), daemon=True).start()
 
     def patch(self, *args):
         p = mock.patch.object(*args)
@@ -53,6 +54,16 @@ class RemoteButtonsTest(unittest.TestCase):
         time.sleep(hold)
         self.key(code, 0)
         time.sleep(0.1)
+
+    def test_the_input_button_toggles_the_desktop(self):
+        self.press(INPUT)
+        self.press(INPUT, 0.3)          # held or not, it asks once
+        self.assertEqual(self.sent, ['desktop-toggle'])
+
+    def test_unmapped_keys_of_a_laptop_are_not_the_input_button(self):
+        self.assertIs(listener.button_of(INPUT, {INPUT}), None)
+        self.assertIs(listener.button_of(INPUT, {HOME, MENU}), None)
+        self.assertIs(listener.button_of(INPUT, {HOME, INPUT}), listener.desktop)
 
     def test_home_over_an_app(self):
         self.press(HOME)

@@ -77,7 +77,7 @@ Pick how much to install:
 |---|---|---|
 | `./scripts/install.sh` | The app and its menu entry | No |
 | `./scripts/install.sh --kiosk` | Also starts with the session | No |
-| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, gamepad vibration, system updates, boot animation | Yes |
+| `./scripts/install.sh --system` | Everything: remote Home and Menu buttons, kiosk lock, gamepad vibration, system updates, boot animation, waking with a Bluetooth remote | Yes |
 
 For a TV, use `--system`. Without it, start the launcher from the application menu or with
 `./scripts/launcher.sh`.
@@ -100,10 +100,13 @@ The language follows the system. To change it: **Settings > System > Language**.
 |---|---|---|
 | Move | Arrows | D-pad, left stick |
 | Open | OK / Enter | A |
-| Options of an item | Hold OK, or Menu / `E` | Hold A, or X |
+| Options of an item | Hold OK, Menu, Options / `E` | Hold A, or X |
 | Back | Back / Esc | B |
 | Search | `F` | Y |
-| Quick settings | `S` | Start |
+| Switch tab | Channel up, channel down / `Tab` | |
+| Home screen, first app | TV | |
+| Previous, next track | Rewind, fast forward | |
+| Quick settings | Settings / `S` | Start |
 | Volume | Volume keys, `+` `-` | LT / RT |
 
 With `--system`, these work over any app:
@@ -114,6 +117,8 @@ With `--system`, these work over any app:
 | Home, held | Close the app |
 | Menu | Play / pause |
 | Menu, held | On-screen keyboard |
+| Input | To the desktop, and back (with the PIN, if parental control is on) |
+| OK | Reaches the app as Enter |
 | Back | Reaches the app as Esc, which is what most apps go back with (also in games) |
 
 Any other button can work as Home too: **Settings > Remotes and accessories > Home**. It

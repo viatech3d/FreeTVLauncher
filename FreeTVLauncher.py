@@ -1734,7 +1734,7 @@ class FreeTVLauncher(QMainWindow):
     def on_control_command(self, cmd):
         print(f"[ctl] {cmd}")
         # Home and the like wait for the password dialog; the ways to the desktop do not
-        if cmd not in ('desktop', 'desktop-ask') and not self.desktop_open and kiosk.password_prompt():
+        if cmd not in ('desktop', 'desktop-ask', 'desktop-toggle') and not self.desktop_open and kiosk.password_prompt():
             return
         if cmd in ('home', 'quick') and time.monotonic() < getattr(self, 'ignore_home_until', 0):
             return                              # the button just chosen in Settings, not a Home
@@ -1759,6 +1759,11 @@ class FreeTVLauncher(QMainWindow):
                 window.bring_back(self)
         elif cmd == 'desktop-ask':              # Ctrl+Alt+Esc held
             self.emergency_desktop()
+        elif cmd == 'desktop-toggle':           # a remote's input button
+            if self.desktop_open:
+                self.close_desktop()
+            else:
+                self.emergency_desktop()
         elif cmd == 'home':                     # Home short press while in the launcher
             self._saver_app = None
             self._close_screens()

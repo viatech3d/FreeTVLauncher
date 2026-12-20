@@ -3,7 +3,7 @@ Keyboard shortcuts that would leave the launcher, kept from the desktop.
 
 Used by the input service. While the launcher asks for it, each keyboard is
 grabbed and its events are repeated on a virtual one, all but the shortcuts,
-and with a remote's Back turned into Esc.
+and with a remote's Back turned into Esc and its Select into Enter.
 Nothing is stored or logged. The grab ends by itself if this process dies, and
 within seconds if the launcher stops asking.
 """
@@ -30,6 +30,7 @@ FUNCTION_KEYS = set(range(F1, F10 + 1)) | {F11, F12}
 LAUNCH_KEYS = {140, 144, 150, 155, 157, 171}
 BACK = 158                  # a remote's Back: apps only go back with Esc
 HOMEPAGE = 172
+ENTER, SELECT = 28, 353     # a remote's OK is often Select, which apps do not know
 
 ASK_SECONDS = 8             # the launcher renews its request every 2
 ESCAPE_SECONDS = 5          # Ctrl+Alt+Esc held: the way out
@@ -203,7 +204,8 @@ class VirtualKeyboard:
                                     (EV_MSC, UI_SET_MSCBIT, 'msc'), (EV_LED, UI_SET_LEDBIT, 'led')):
             codes = bits(_sysfs(path, f'capabilities/{name}'))
             if kind == EV_KEY and codes:                # and what some keys are repeated as
-                codes = sorted({*codes, HOMEPAGE, *((ESC,) if BACK in codes else ())})
+                codes = sorted({*codes, HOMEPAGE, *((ESC,) if BACK in codes else ()),
+                                *((ENTER,) if SELECT in codes else ())})
             if codes:
                 fcntl.ioctl(self.fd, UI_SET_EVBIT, kind)
                 for code in codes:
@@ -237,10 +239,11 @@ class Grab:
         self.sent = {}              # key held -> what it was repeated as
 
     def repeated_as(self, code, value):
-        """A remote's Back as Esc and the chosen button as Home. The release
+        """A remote's Back as Esc, its Select as Enter and the chosen button as Home. The release
         goes as the press did, even if the choice changed in between."""
         if value == 1:
-            self.sent[code] = ESC if code == BACK else HOMEPAGE if code == home_code() else code
+            self.sent[code] = (ESC if code == BACK else ENTER if code == SELECT
+                               else HOMEPAGE if code == home_code() else code)
         return self.sent.pop(code, code) if value == 0 else self.sent.get(code, code)
 
     def update(self):

@@ -1,0 +1,3 @@
+# A USB Bluetooth adapter may wake the computer: a remote pressed while it sleeps turns it on.
+# Without it the adapter loses power in suspend and starts from scratch on waking.
+ACTION=="add|bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="e0", ATTR{bDeviceSubClass}=="01", ATTR{power/wakeup}="enabled"

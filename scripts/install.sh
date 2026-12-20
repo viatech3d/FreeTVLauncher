@@ -165,15 +165,19 @@ if [ "$SYSTEM" -eq 1 ]; then
     install -m 644 "$SYS/udev/$uinput" "$TMP/$uinput"
     gamepad=61-freetvlauncher-gamepad.rules
     install -m 644 "$SYS/udev/$gamepad" "$TMP/$gamepad"
+    btwake=62-freetvlauncher-bluetooth-wake.rules
+    install -m 644 "$SYS/udev/$btwake" "$TMP/$btwake"
     cat >> "$TMP/root.sh" <<ROOT
 install -m 644 '$TMP/$rules' /etc/polkit-1/rules.d/$rules
 install -m 644 '$TMP/$uinput' /etc/udev/rules.d/$uinput
 install -m 644 '$TMP/$gamepad' /etc/udev/rules.d/$gamepad
+install -m 644 '$TMP/$btwake' /etc/udev/rules.d/$btwake
 echo uinput > /etc/modules-load.d/freetvlauncher.conf
 modprobe uinput || true
 udevadm control --reload
 udevadm trigger --action=change --sysname-match=uinput
 udevadm trigger --action=add --subsystem-match=hid --sysname-match='0003:0810:0003.*'
+udevadm trigger --action=add --subsystem-match=usb --attr-match=bDeviceClass=e0 --attr-match=bDeviceSubClass=01
 systemctl daemon-reload
 systemctl enable freetvlauncher-remote-home.service
 systemctl restart freetvlauncher-remote-home.service
