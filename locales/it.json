@@ -837,5 +837,9 @@
  "Allow it in the firewall": "Consenti nel firewall",
  "Done. Press OK to repeat it": "Fatto. Premi OK per ripetere",
  "On the phone, open a video and tap the cast icon. Netflix, Disney+ and the screen of the phone cannot be received.": "Sul telefono, apri un video e tocca l'icona di trasmissione. Non si possono ricevere Netflix, Disney+ e lo schermo del telefono.",
- "Cast from the phone": "Trasmetti dal telefono"
+ "Cast from the phone": "Trasmetti dal telefono",
+ "Connecting the remote…": "Connessione del telecomando…",
+ "Remote connected": "Telecomando connesso",
+ "Do not press any button · {0} s": "Non premere alcun tasto · {0} s",
+ "Remote ready: press a button": "Telecomando pronto: premi un tasto"
 }

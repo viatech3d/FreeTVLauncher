@@ -837,5 +837,9 @@
  "Allow it in the firewall": "In der Firewall erlauben",
  "Done. Press OK to repeat it": "Erledigt. OK drücken, um es zu wiederholen",
  "On the phone, open a video and tap the cast icon. Netflix, Disney+ and the screen of the phone cannot be received.": "Öffne auf dem Handy ein Video und tippe auf das Streaming-Symbol. Netflix, Disney+ und der Handybildschirm können nicht empfangen werden.",
- "Cast from the phone": "Vom Handy streamen"
+ "Cast from the phone": "Vom Handy streamen",
+ "Connecting the remote…": "Fernbedienung wird verbunden…",
+ "Remote connected": "Fernbedienung verbunden",
+ "Do not press any button · {0} s": "Keine Taste drücken · {0} s",
+ "Remote ready: press a button": "Fernbedienung bereit: eine Taste drücken"
 }
