@@ -19,14 +19,14 @@ from modules import i18n
 from modules import updater
 from modules.i18n import tr
 from modules.auto_sleep import CHOICES, DEFAULT
-from modules.atv.panel import Page, Item, PinInput, KeyCapture
+from modules.atv.panel import Page, Item, PinInput, KeyCapture, wait_label
 from modules.keys import HomeChoice
 from modules import kiosk
-from modules.atv.services import Volume
+from modules.atv.services import Volume, tell_systemd
 from modules.keyboard import setup as keyboard
 from modules.atv import system_settings as sysset
-from modules.atv.home import spanish_date
-from modules.atv import cast_settings, installed_apps
+from modules.atv.home import WEATHER_SOURCE, sentence_date
+from modules.atv import cast_settings, installed_apps, weather_settings
 from modules.atv.games_settings import LAYOUT_NAMES, layout_page
 from modules.atv.art import IMAGE_EXT, ART_DIR
 
@@ -48,15 +48,43 @@ SECURITY_QUESTIONS = [
     tr('What is your favourite childhood movie?'),
 ]
 
-_pc_state = {'fails': 0, 'until': 0.0}
-
-
 
 def _run(cmd, timeout=4):
+    # nmcli translates its states; UTF-8 keeps the names of the networks whole
+    env = {**os.environ, 'LC_ALL': 'C.UTF-8', 'LANGUAGE': 'C'}
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env).stdout
     except Exception:
         return ''
+
+
+def _fields(line):
+    """The values of a line of `nmcli -t`, which writes : and \\ inside them as \\: and \\\\."""
+    out = ['']
+    chars = iter(line)
+    for c in chars:
+        if c == ':':
+            out.append('')
+        else:
+            out[-1] += next(chars, '') if c == '\\' else c
+    return out
+
+
+NETWORK, VOLUME, SOUND, DISPLAY = (sysset.Reading(lambda: network_summary()), sysset.Reading(lambda: Volume.get()),
+                                   sysset.Reading(lambda: _sound_summary()),
+                                   sysset.Reading(lambda: sysset.display_summary()))
+
+
+def _volume_summary(L):
+    now = VOLUME.get(L)
+    if not VOLUME.known:
+        return tr('Loading…')
+    return f'{now[0]} %' if now else tr('Unavailable')
+
+
+def _sound_summary():
+    now = Volume.get()
+    return tr('Volume {0}% · {1}').format(now[0], sysset.output_summary()) if now else f"{tr('Volume')}: {tr('Unavailable')}"
 
 
 def _legacy(L, fn):
@@ -86,12 +114,17 @@ def quick_settings(L):
         nxt = next((m for m in steps if m > left + 1), 0)
         L.set_sleep_timer(nxt)
 
-    items = [
+    def desc():
+        now = weather_settings.now_text(L)
+        source = WEATHER_SOURCE.replace('-', '-\u2060')     # word joiner: not cut at its hyphen
+        return '  ·  '.join([datetime.now().strftime('%H:%M'), sentence_date()] + ([now, source] if now else []))
+
+    return Page(tr('Quick settings'), desc=desc, build=lambda: [
         Item('tile', tr('Settings'), tr('All settings'), icon='settings', on=lambda: L.panel.push(root(L))),
-        Item('tile', tr('Network'), network_summary, icon='wifi', on=lambda: L.panel.push(network_page(L))),
+        Item('tile', tr('Network'), lambda: NETWORK.text(L), icon='wifi', on=lambda: L.panel.push(network_page(L))),
         Item('tile', 'Bluetooth', sysset.Bluetooth.summary, icon='bluetooth',
              value=lambda: sysset.Bluetooth.state['powered'], on=lambda: L.panel.push(sysset.bluetooth_page(L))),
-        Item('tile', tr('Volume'), lambda: f"{Volume.get()[0]} %", icon='volume', on=lambda: L.panel.push(volume_page(L))),
+        Item('tile', tr('Volume'), lambda: _volume_summary(L), icon='volume', on=lambda: L.panel.push(volume_page(L))),
         Item('tile', tr('Background'), lambda: bm.summary(), icon='wallpaper',
              on=lambda: L.panel.push(wallpaper_page(L))),
         Item('tile', tr('Saver'), tr('Start now'), icon='night',
@@ -100,26 +133,25 @@ def quick_settings(L):
              icon='smart_display', on=lambda: L.panel.push(youtube_page(L))),
         Item('tile', tr('Timer'), timer_sub, icon='timer', value=lambda: bool(L.sleep_deadline), on=cycle_timer),
         Item('tile', tr('Power'), tr('Shut down, restart…'), icon='power', on=lambda: L.panel.push(power_page(L))),
-    ]
-    return Page(tr('Quick settings'), items=items,
-                desc=lambda: f"{datetime.now().strftime('%H:%M')}  ·  {spanish_date().capitalize()}")
+    ] + ([Item('tile', tr('Weather'), lambda: weather_settings.now_text(L) or weather_settings.city_name(L),
+               icon='partly_cloudy', on=lambda: L.panel.push(weather_settings.ForecastPage(L)))] if L.weather.city else []))
 
 
 # ====================================================================== root
 def root(L):
     """Android TV order: network, accounts, apps, looks, display and sound, accessories, system."""
     return Page(tr('Settings'), build=lambda: [
-        Item('page', tr('Network & Internet'), network_summary(), icon='wifi', page=lambda: network_page(L)),
+        Item('page', tr('Network & Internet'), lambda: NETWORK.text(L), icon='wifi', page=lambda: network_page(L)),
         Item('page', 'YouTube', tr('Recommendations and subscriptions on Home'), icon='smart_display',
              page=lambda: youtube_page(L)),
         Item('page', tr('Cast from the phone'), lambda: cast_settings.summary(L), icon='cast',
              page=lambda: cast_settings.cast_page(L)),
         Item('page', tr('Apps'), tr('{0} on the home screen').format(len(L.apps)), icon='apps', page=lambda: apps_page(L)),
-        Item('page', tr('Home screen'), tr('Rows, clock, sounds'), icon='home', page=lambda: home_prefs_page(L)),
+        Item('page', tr('Home screen'), tr('Rows, clock, weather, sounds'), icon='home', page=lambda: home_prefs_page(L)),
         Item('page', tr('Wallpaper'), L.background_manager.summary(), icon='wallpaper',
              page=lambda: wallpaper_page(L)),
         Item('page', tr('Screensaver'), ambient_summary(L), icon='night', page=lambda: ambient_page(L)),
-        Item('page', tr('Display and sound'), tr('Volume {0}% · {1}').format(Volume.get()[0], sysset.output_summary()),
+        Item('page', tr('Display and sound'), lambda: SOUND.text(L),
              icon='display', page=lambda: display_sound_page(L)),
         Item('page', tr('Remotes and accessories'), sysset.Bluetooth.summary, icon='remote', page=lambda: input_page(L)),
         Item('page', tr('System'), lambda: f'FreeTVLauncher {L.version} · {sysset.Updates.summary()}', icon='info',
@@ -130,8 +162,8 @@ def root(L):
 
 def display_sound_page(L):
     return Page(tr('Display and sound'), build=lambda: [
-        Item('page', tr('Display'), sysset.display_summary(), icon='display', page=lambda: sysset.display_page(L)),
-        Item('page', tr('Sound'), tr('Volume {0}% · {1}').format(Volume.get()[0], sysset.output_summary()), icon='volume',
+        Item('page', tr('Display'), lambda: DISPLAY.text(L), icon='display', page=lambda: sysset.display_page(L)),
+        Item('page', tr('Sound'), lambda: SOUND.text(L), icon='volume',
              page=lambda: volume_page(L)),
     ])
 
@@ -439,6 +471,8 @@ def home_prefs_page(L):
         Item('header', tr('General')),
         Item('toggle', tr('Show clock'), tr('In the top right corner'), icon='schedule',
              value=opt('show_clock', True), on=flip('show_clock', True)),
+        Item('page', tr('Weather'), weather_settings.city_name(L), icon='partly_cloudy',
+             page=lambda: weather_settings.weather_page(L)),
         Item('toggle', tr('Navigation sounds'), tr('When moving and selecting'), icon='music',
              value=opt('sound_effects', False), on=flip('sound_effects', False)),
     ])
@@ -450,11 +484,15 @@ def set_wallpaper_mode(L, mode):
     ok = bm.set_mode(mode)
     if mode == 'video' and not ok:
         L.toast(tr('The background video could not start: showing a photo'), 'videocam')
-    elif mode in ('slideshow', 'ambient') and bm.photo_count() == 0:
-        if bm.origin(mode) in ('online', 'both') and bm.online_sources:
-            L.toast(tr('Downloading photos from the Internet…'), 'cloud_download', 4000)
-        else:
-            L.toast(tr('No photos in the chosen folders'), 'photo_library', 4000)
+    elif mode in ('slideshow', 'ambient'):
+        def counted(n):
+            if n != 0 or bm.mode != mode:
+                return
+            if bm.origin(mode) in ('online', 'both') and bm.online_sources:
+                L.toast(tr('Downloading photos from the Internet…'), 'cloud_download', 4000)
+            else:
+                L.toast(tr('No photos in the chosen folders'), 'photo_library', 4000)
+        sysset._bg(lambda: bm.photo_count(mode), counted)       # a network folder may take long
     L.save_config()
     L.home.update()
 
@@ -493,6 +531,7 @@ def wallpaper_page(L):
     from modules.slideshow import scan_folders
     vm = L.video_wallpaper_manager
     bm = L.background_manager
+    photos = sysset.PageReading(lambda: len(scan_folders(list(bm.folders))))
 
     def save(fn):
         def run():
@@ -500,6 +539,10 @@ def wallpaper_page(L):
             L.save_config()
             L.panel.refresh()
         return run
+
+    def photos_label():
+        n = photos.get(L)
+        return tr('Loading…') if n is None else _photos_label(n)
 
     def build():
         mode = bm.mode
@@ -527,7 +570,7 @@ def wallpaper_page(L):
                                   page=lambda: online_photos_page(L)))
             if origin in ('folders', 'both'):
                 items.append(Item('page', tr('Photo folders'),
-                                  f"{_count(nf, tr('1 folder'), tr('{0} folders'))} · {_photos_label(len(scan_folders(bm.folders)))}",
+                                  f"{_count(nf, tr('1 folder'), tr('{0} folders'))} · {photos_label()}",
                                   icon='photo_library', page=lambda: photo_folders_page(L)))
             items += [
                 Item('page', tr('Change photo every'), _secs_label(bm.interval_s), icon='timer',
@@ -555,12 +598,13 @@ def wallpaper_page(L):
                      page=lambda: video_places_page(L)),
                 Item('page', tr('Change video every'), f'{max(1, vm.interval_seconds // 60)} min', icon='timer',
                      page=lambda: video_interval_page(L)),
-                Item('page', tr('Quality'), vm.quality, icon='display', page=lambda: video_quality_page(L)),
+                Item('page', tr('Quality'), QUALITY_LABELS.get(vm.quality, vm.quality), icon='display', page=lambda: video_quality_page(L)),
                 Item('page', tr('Advanced video options'), tr('Sound, catalog and your own videos'), icon='tune',
                      page=lambda: video_advanced_page(L)),
             ]
         return items
-    return Page(tr('Wallpaper'), build=build)
+    page = photos.page = Page(tr('Wallpaper'), build=build)
+    return page
 
 
 def online_summary(L):
@@ -665,13 +709,16 @@ def photo_folders_page(L):
         if not v:
             return
         path = Path(os.path.expanduser(v))
-        if not path.is_dir():
-            L.toast(tr('That folder does not exist'), 'folder')
-            return
-        if str(path) not in bm.folders:
-            bm.set_folders(list(bm.folders) + [str(path)])
-            L.save_config()
-        L.panel.refresh()
+
+        def done(exists):
+            if not exists:
+                L.toast(tr('That folder does not exist'), 'folder')
+                return
+            if str(path) not in bm.folders:
+                bm.set_folders(list(bm.folders) + [str(path)])
+                L.save_config()
+            sysset._refresh_if_top(L, page)
+        sysset._bg(path.is_dir, done)       # a network folder may take long to answer
 
     def build():
         items = [
@@ -679,13 +726,17 @@ def photo_folders_page(L):
                  on=lambda: L.panel.text_input(tr('Folder path'), '~/', add)),
             Item('header', tr('Choose one or more (includes subfolders)')),
         ]
-        for f in bm.candidate_folders():
-            sub = f"{_short_path(f)} · {_photos_label(len(scan_folders([f])))}"
+        found = reading.get(L) or {}
+        for f in list(bm.folders) + [f for f in found if f not in bm.folders]:
+            sub = f"{_short_path(f)} · {_photos_label(found[f]) if f in found else tr('Loading…')}"
             items.append(Item('check', Path(f).name or f, sub, icon='folder',
                               value=(lambda f=f: f in bm.folders), on=(lambda f=f: toggle(f))))
         return items
-    return Page(tr('Photo folders'), build=build,
-                desc=tr('Copy photos (.jpg, .png, .webp) to {0} or any of these folders.').format(_short_path(bm.wallpaper_folder)))
+    reading = sysset.PageReading(lambda: {f: len(scan_folders([f])) for f in bm.candidate_folders()})
+    page = reading.page = Page(
+        tr('Photo folders'), build=build,
+        desc=tr('Copy photos (.jpg, .png, .webp) to {0} or any of these folders.').format(_short_path(bm.wallpaper_folder)))
+    return page
 
 
 def photo_interval_page(L):
@@ -802,16 +853,19 @@ def video_interval_page(L):
         for m in (2, 5, 10, 15, 30, 60)])
 
 
+QUALITY_LABELS = {'1080p': tr('1080p (recommended)'), '1080p_hdr': '1080p HDR', '4k': '4K', '4k_hdr': '4K HDR',
+                  'auto': tr('Automatic')}
+
+
 def video_quality_page(L):
     from modules.video import QUALITY_CHAINS
     vm = L.video_wallpaper_manager
-    labels = {'1080p': tr('1080p (recommended)'), '1080p_hdr': '1080p HDR', '4k': '4K', '4k_hdr': '4K HDR', 'auto': tr('Automatic')}
 
     def setq(q):
         vm.set_quality(q)
         L.save_config()
     return Page(tr('Quality'), build=lambda: [
-        Item('radio', labels.get(q, q), value=(lambda q=q: vm.quality == q), on=(lambda q=q: setq(q)))
+        Item('radio', QUALITY_LABELS.get(q, q), value=(lambda q=q: vm.quality == q), on=(lambda q=q: setq(q)))
         for q in QUALITY_CHAINS])
 
 
@@ -825,10 +879,18 @@ def image_page(L):
     def setimg(p):
         bm.set_image(p)
         L.save_config()
-    return Page(tr('Background image'), build=lambda: [
-        Item('radio', p.stem, _short_path(p.parent),
-             value=(lambda p=p: bm.image == str(p)), on=(lambda p=p: setimg(p))) for p in imgs()],
+
+    def build():
+        found = reading.get(L) or []
+        if not reading.known:
+            return [sysset._loading()]
+        return [Item('radio', p.stem, _short_path(p.parent),
+                     value=(lambda p=p: bm.image == str(p)), on=(lambda p=p: setimg(p))) for p in found]
+    reading = sysset.PageReading(imgs)
+    page = reading.page = Page(
+        tr('Background image'), build=build,
         desc=tr('Copy images to {0} to see them here.').format(_short_path(bm.wallpaper_folder)))
+    return page
 
 
 # ====================================================================== ambient
@@ -858,9 +920,9 @@ def ambient_page(L):
 def _devices():
     out = []
     for line in _run(['nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'device']).splitlines():
-        parts = line.split(':')
+        parts = _fields(line)
         if len(parts) >= 4 and parts[1] in ('ethernet', 'wifi', 'bridge'):
-            out.append({'dev': parts[0], 'type': parts[1], 'state': parts[2], 'conn': ':'.join(parts[3:])})
+            out.append({'dev': parts[0], 'type': parts[1], 'state': parts[2], 'conn': parts[3]})
     return out
 
 
@@ -904,29 +966,42 @@ def offline_page(L, name, open_anyway):
 
 
 def network_page(L):
+    def read():
+        return {'wifi': _run(['nmcli', 'radio', 'wifi']).strip() == 'enabled',
+                'devs': [dict(d, ip=_ip(d['dev']) if d['state'].startswith('connected') else '') for d in _devices()]}
+    reading = sysset.PageReading(read)
+
+    asked = []      # what the switch was set to in the last seconds: what is read may be from before
+
     def wifi_on():
-        return _run(['nmcli', 'radio', 'wifi']).strip() == 'enabled'
+        return asked[-1] if asked else bool(reading.value and reading.value['wifi'])
 
     def toggle_wifi():
-        subprocess.Popen(['nmcli', 'radio', 'wifi', 'off' if wifi_on() else 'on'])
-        QTimer.singleShot(1200, L.panel.refresh)
+        on = not wifi_on()
+        subprocess.Popen(['nmcli', 'radio', 'wifi', 'on' if on else 'off'])
+        asked.append(on)
+        for ms in (1200, 3000, 6000):       # joining a network takes a few seconds
+            QTimer.singleShot(ms, lambda: sysset._refresh_if_top(L, page))
+        QTimer.singleShot(10000, lambda: (asked.pop(0), sysset._refresh_if_top(L, page)))
 
     def build():
         items = []
-        devs = _devices()
+        now = reading.get(L) or {'wifi': False, 'devs': []}
+        if not reading.known:
+            return [sysset._loading()]
+        devs = now['devs']
         has_wifi = any(d['type'] == 'wifi' for d in devs)
         if has_wifi:
             items.append(Item('toggle', 'Wi‑Fi', None, icon='wifi', value=wifi_on, on=toggle_wifi))
             items.append(Item('page', tr('Wi‑Fi networks'), tr('See available networks and connect'), icon='wifi_full',
-                              enabled=wifi_on(), page=lambda: wifi_page(L)))
+                              enabled=now['wifi'], page=lambda: wifi_page(L)))
         items.append(Item('header', tr('Connections')))
         for d in devs:
             if d['type'] == 'bridge' and not d['state'].startswith('connected'):
                 continue
             label = {'ethernet': 'Ethernet', 'wifi': 'Wi‑Fi', 'bridge': tr('Network bridge')}[d['type']]
             if d['state'].startswith('connected'):
-                ip = _ip(d['dev'])
-                sub = tr('Connected{0}').format((' · ' + ip) if ip else '')
+                sub = tr('Connected{0}').format((' · ' + d['ip']) if d['ip'] else '')
             elif d['state'] == 'unavailable':
                 sub = tr('Cable unplugged') if d['type'] == 'ethernet' else tr('Unavailable')
             else:
@@ -938,11 +1013,18 @@ def network_page(L):
                           on=lambda: (L.panel.close(silent=True), L.launch_entry(
                               {'name': tr('Network settings'), 'path': 'systemsettings kcm_networkmanagement'}))))
         return items
-    return Page(tr('Network & Internet'), build=build, desc=lambda: tr('Computer: {0}').format(socket.gethostname()))
+    page = reading.page = Page(tr('Network & Internet'), build=build,
+                               desc=lambda: tr('Computer: {0}').format(socket.gethostname()))
+    return page
 
 
 def wifi_page(L):
-    state = {'scanning': False}
+    state = {'scanning': False, 'connecting': None}
+
+    def read():
+        return {'found': _run(['nmcli', '-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'device', 'wifi', 'list', '--rescan', 'no']).splitlines(),
+                'saved': _run(['nmcli', '-t', '-f', 'NAME', 'connection', 'show']).splitlines()}
+    reading = sysset.PageReading(read)
 
     def rescan():
         state['scanning'] = True
@@ -955,25 +1037,33 @@ def wifi_page(L):
         L.panel.refresh()
 
     def connect(ssid, secured):
+        if state['connecting'] == ssid:         # OK pressed again
+            return
+
         def run(pw=None):
             cmd = ['nmcli', 'device', 'wifi', 'connect', ssid] + (['password', pw] if pw else [])
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            state['connecting'] = ssid
             L.toast(tr('Connecting to {0}…').format(ssid), 'wifi', 6000)
 
             def check():
                 if proc.poll() is None:
                     QTimer.singleShot(500, check)
                     return
+                current = state['connecting'] == ssid       # no other was chosen meanwhile
+                if current:
+                    state['connecting'] = None
                 ok = proc.returncode == 0
                 L.toast(tr('Connected to {0}').format(ssid) if ok else tr('Could not connect to {0}').format(ssid), 'wifi' if ok else 'wifi_off', 4000)
+                here = current and L.panel.is_open and L.panel.stack[-1] is page
                 L.panel.refresh()
-                if not ok and secured and not pw:       # the saved password may be an old one
+                if not ok and secured and not pw and here:      # the saved password may be an old one
                     ask()
             QTimer.singleShot(500, check)
 
         def ask():
             L.panel.text_input(tr('Password for {0}').format(ssid), '', run, password=True)
-        known = ssid in _run(['nmcli', '-t', '-f', 'NAME', 'connection', 'show']).splitlines()
+        known = [ssid] in map(_fields, reading.value['saved'])
         if secured and not known:
             ask()
         else:
@@ -983,11 +1073,11 @@ def wifi_page(L):
         items = [Item('action', tr('Scanning for networks…') if state['scanning'] else tr('Scan for networks'), None, icon='refresh',
                       on=rescan)]
         seen = set()
-        for line in _run(['nmcli', '-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'device', 'wifi', 'list', '--rescan', 'no']).splitlines():
-            parts = line.replace('\\:', '\x00').split(':')
+        for line in (reading.get(L) or {'found': []})['found']:
+            parts = _fields(line)
             if len(parts) < 4:
                 continue
-            inuse, ssid, sig, sec = [p.replace('\x00', ':') for p in parts[:4]]
+            inuse, ssid, sig, sec = parts[:4]
             if not ssid or ssid in seen:
                 continue
             seen.add(ssid)
@@ -995,10 +1085,13 @@ def wifi_page(L):
             sub = tr('{0}Signal {1}%{2}').format(tr('Connected · ') if inuse == '*' else '', sig, tr(' · Secured') if secured else tr(' · Open'))
             items.append(Item('action', ssid, sub, icon='wifi_lock' if secured else 'wifi_full',
                               on=(lambda s=ssid, sc=secured: connect(s, sc))))
-        if len(items) == 1:
+        if not reading.known:
+            items.append(sysset._loading())
+        elif len(items) == 1:
             items.append(Item('info', tr('No networks found'), tr('Press “Scan for networks”'), icon='wifi_off'))
         return items
-    return Page(tr('Wi‑Fi networks'), build=build)
+    page = reading.page = Page(tr('Wi‑Fi networks'), build=build)
+    return page
 
 
 # ====================================================================== input
@@ -1125,15 +1218,28 @@ def input_page(L):
 
 
 # ====================================================================== system
+def _tell_not_saved(L):
+    """The answer to something the user asked for: told even if the launcher already told it on its own."""
+    L.toast(tr('Could not save the settings. Check the disk space'), 'info', 5000)
+
+
 def language_page(L):
-    def choose(code):
-        if code == i18n.configured():
-            return
+    def put(code):
         if code:
             L.config_data['language'] = code
         else:
             L.config_data.pop('language', None)
+
+    def choose(code):
+        if code == i18n.configured():
+            return
+        before = L.config_data.get('language')
+        put(code)
         L.save_config()
+        if L._save_failing:         # it would restart in the language of before
+            put(before)
+            _tell_not_saved(L)
+            return
         L.restart_launcher()
 
     options = [(None, tr('Automatic (system)'))] + list(i18n.available().items())
@@ -1152,15 +1258,31 @@ def _release_date():
 
 def system_page(L):
     def backup():
+        """True once the copy is whole; if not, it is told and nothing is left behind."""
         L.save_config()
-        L.backup_dir.mkdir(parents=True, exist_ok=True)
+        if L._save_failing:         # the file on disk is an old one
+            _tell_not_saved(L)
+            return False
         ts = datetime.now().strftime('%Y%m%d-%H%M%S')
-        dst = L.backup_dir / f'launcher_apps-{ts}.json'
-        shutil.copy(L.config_file, dst)
-        km = L.user_data_dir / 'key_mappings.json'
-        if km.exists():
-            shutil.copy(km, L.backup_dir / f'key_mappings-{ts}.json')
+        copies = []
+        try:
+            L.backup_dir.mkdir(parents=True, exist_ok=True)
+            for source, name in ((L.config_file, 'launcher_apps'),
+                                 (L.user_data_dir / 'key_mappings.json', 'key_mappings')):
+                if name == 'launcher_apps' or source.exists():
+                    copies.append(L.backup_dir / f'{name}-{ts}.json')
+                    shutil.copy(source, copies[-1])
+        except OSError as e:
+            print(f"[backup] {e}")
+            for copy in copies:
+                try:
+                    copy.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            _tell_not_saved(L)
+            return False
         L.toast(tr('Backup created'), 'backup')
+        return True
 
     def info():
         ips = [x for x in _run(['hostname', '-I']).split() if ':' not in x]
@@ -1199,37 +1321,58 @@ def system_page(L):
              on=lambda: L.panel.confirm(tr('Restart FreeTVLauncher?'), tr('The interface will reload.'), tr('Restart'),
                                         L.restart_launcher)),
         Item('action', tr('Reset settings'), tr('Keeps your apps'), icon='refresh', danger=True,
-             on=lambda: L.panel.confirm(tr('Reset settings?'),
-                                        tr('Apps, covers and keys are kept. A backup is made first.'),
-                                        tr('Reset'), lambda: reset_settings(L, backup), danger=True)),
+             on=lambda: _with_pin(L, tr('Required to reset the settings.'), lambda: L.panel.confirm(
+                 tr('Reset settings?'), tr('Apps, covers and keys are kept. A backup is made first.'),
+                 tr('Reset'), lambda: reset_settings(L, backup), danger=True))),
     ])
 
 
 def reset_settings(L, backup):
-    backup()
+    if not backup():        # already told: without a copy nothing is touched
+        return
     keep = {k: L.config_data[k] for k in ('apps', 'categories') if k in L.config_data}
     L.config_data = dict(keep)
     L.sound_manager.enabled = False
+    # save_config() writes what the background and the video have: back to a first start too
+    bm, vm = L.background_manager, L.video_wallpaper_manager
+    bm.load_config({})
+    for name, value in type(vm)(None, {}, bm).get_config().items():
+        setattr(vm, name, value)
+    bm.set_mode(bm.mode)
     L.save_config()
+    # what set_option() tells of each change
+    L.auto_sleep.set_minutes(DEFAULT)
+    L.note_activity()
+    L.start_cast()
+    L.refresh_youtube()
+    if getattr(L, 'weather', None):
+        L.weather.reload()
     L.home.rebuild()
     L.toast(tr('Settings reset'), 'refresh')
 
 
 def restore_page(L):
     def restore(f):
+        ready = []          # (copy, the file it replaces), once both are whole: never one without the other
         try:
             data = json.loads(Path(f).read_text())
             if not isinstance(data, dict) or 'apps' not in data:
                 raise ValueError(tr('invalid backup'))
+            km = Path(str(f).replace('launcher_apps-', 'key_mappings-'))
+            for source, target in ((km, L.user_data_dir / 'key_mappings.json'), (f, L.config_file)):
+                if source.exists():
+                    ready.append((Path(f'{target}.restore'), target))
+                    shutil.copy(source, ready[-1][0])
+            for copy, target in ready:
+                os.replace(copy, target)
         except Exception as e:
+            for copy, _ in ready:
+                copy.unlink(missing_ok=True)
             L.toast(tr('Could not read the backup: {0}').format(e), 'info', 4000)
             return
-        shutil.copy(f, L.config_file)
-        km = Path(str(f).replace('launcher_apps-', 'key_mappings-'))
-        if km.exists():
-            shutil.copy(km, L.user_data_dir / 'key_mappings.json')
+        L.save_config = lambda: None        # until the restart, it would write the settings of before
         L.toast(tr('Backup restored, restarting…'), 'restore')
-        QTimer.singleShot(1200, lambda: _restart_without_saving(L))
+        QTimer.singleShot(1200, lambda: restart(L))
 
     def build():
         files = sorted(L.backup_dir.glob('launcher_apps-*.json'), reverse=True) if L.backup_dir.exists() else []
@@ -1241,19 +1384,33 @@ def restore_page(L):
             except ValueError:
                 label = ts
             items.append(Item('action', label, f.name, icon='restore',
-                              on=(lambda f=f, label=label: L.panel.confirm(
-                                  tr('Restore this backup?'), tr('Replaces apps and settings with those from {0}.').format(label),
-                                  tr('Restore'), lambda: restore(f)))))
+                              on=(lambda f=f, label=label: _with_pin(
+                                  L, tr('Required to restore a backup.'), lambda: L.panel.confirm(
+                                      tr('Restore this backup?'),
+                                      tr('Replaces apps and settings with those from {0}.').format(label),
+                                      tr('Restore'), lambda: restore(f))))))
         if not items:
             items.append(Item('info', tr('No backups'), tr('Create one in System'), icon='info'))
         return items
     return Page(tr('Restore backup'), build=build)
 
 
-def _restart_without_saving(L):
+def restart(L):
+    """Without saving. It must not go on after this, whatever fails: it is half closed
+    and, with a backup restored, nothing it is told would be saved."""
     import sys
-    L.cleanup()
-    os.execv(sys.executable, [sys.executable] + sys.argv)
+    import traceback
+    try:
+        L.cleanup(restarting=True)
+    except Exception:
+        traceback.print_exc()
+    try:
+        tell_systemd('WATCHDOG_USEC=900000000')     # the same service starts again: 15 min, as its first start
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    except Exception:
+        traceback.print_exc()
+        sys.stderr.flush()
+        os._exit(1)         # a failure: systemd starts it again
 
 
 # ====================================================================== power
@@ -1295,21 +1452,62 @@ def auto_sleep_page(L):
 
 
 def volume_page(L):
-    state = {'v': Volume.get()}
+    orders = []             # steps, None to mute; the first one is under way
+    output = sysset.Reading(lambda: sysset.output_summary())
+    changes = []            # levels shown since the page was opened
 
-    def change(d):
-        v = Volume.step(d)
-        state['v'] = (v, False)
-        L.osd.show_level(v)
+    def show(now):
+        VOLUME.set(now)
+        sysset._refresh_if_top(L, page)
 
-    def mute():
-        state['v'] = Volume.toggle_mute()
-        L.osd.show_level(*state['v'])
-    return Page(tr('Volume'), build=lambda: [
-        Item('slider', tr('System volume'), value=lambda: state['v'][0], on=change, icon='volume'),
-        Item('toggle', tr('Mute'), None, icon='volume_off', value=lambda: state['v'][1], on=mute),
-        Item('page', tr('Audio output'), sysset.output_summary, icon='speaker', page=lambda: sysset.audio_output_page(L)),
-    ], desc=tr('Also with + / − or the gamepad triggers.'))
+    def first(now):
+        if not changes:     # else it was read before them
+            show(now)
+
+    def order(delta):
+        orders.append(delta)
+        if len(orders) == 1:
+            send()
+
+    def send():
+        """One at a time and in the background: with the sound server busy each takes seconds."""
+        delta = orders[0]
+        while delta is not None and len(orders) > 1 and orders[1] is not None:
+            delta += orders.pop(1)
+
+        def done(now):
+            if now:
+                changes.append(now)
+                show(now)
+                L.osd.show_level(*now)
+            else:
+                orders[1:] = []
+                L.toast(tr('Could not change the volume'), 'volume_off')
+            orders.pop(0)
+            if orders:
+                send()
+        sysset._bg(Volume.toggle_mute if delta is None else lambda: (Volume.step(delta), False), done)
+
+    def build():
+        now = VOLUME.value
+        if now:
+            items = [Item('slider', tr('System volume'), value=lambda: VOLUME.value[0], on=order, icon='volume'),
+                     Item('toggle', tr('Mute'), None, icon='volume_off', value=lambda: VOLUME.value[1],
+                          on=lambda: order(None))]
+        else:
+            items = [Item('info', tr('System volume'), tr('Unavailable') if VOLUME.known else tr('Loading…'),
+                          icon='volume_off')]
+        return items + [Item('page', tr('Audio output'), lambda: output.text(L), icon='speaker',
+                             page=lambda: sysset.audio_output_page(L))]
+
+    def changed(level, muted):
+        changes.append((level, muted))
+        show((level, muted))
+    L.volume_watch.changed.connect(changed)
+    page = Page(tr('Volume'), build=build, desc=tr('Also with + / − or the gamepad triggers.'),
+                on_leave=lambda: L.volume_watch.changed.disconnect(changed))
+    sysset._bg(Volume.get, first)
+    return page
 
 
 def youtube_page(L):
@@ -1459,28 +1657,82 @@ def _key_name(k):
 
 
 def _check_pin(L, pin):
-    if time.time() < _pc_state['until']:
-        return tr('Too many attempts. Wait {0} s').format(int(_pc_state['until'] - time.time()) + 1)
-    if L.parental_control.verify_pin(pin):
-        _pc_state['fails'] = 0
+    """None if it is the PIN, else what to tell."""
+    pc = L.parental_control
+    if pc.is_damaged:
+        return tr('The saved PIN is damaged and cannot be checked')
+    wait = pc.pin_wait()
+    if wait:
+        return tr('Too many attempts. Wait {0}').format(wait_label(wait))
+    if pc.verify_pin(pin):
         return None
-    _pc_state['fails'] += 1
-    if _pc_state['fails'] >= 5:
-        _pc_state['fails'] = 0
-        _pc_state['until'] = time.time() + 30
-        return tr('Wrong PIN. Locked for 30 seconds')
-    return tr('Wrong PIN · {0} attempts left').format(5 - _pc_state['fails'])
+    wait = pc.pin_wait()
+    if wait:
+        return tr('Wrong PIN. Wait {0}').format(wait_label(wait))
+    return tr('Wrong PIN · {0} attempts left').format(pc.pin_attempts_left())
+
+
+def _check_answer(L, answer):
+    """The same for the answer to the security question."""
+    pc = L.parental_control
+    wait = pc.answer_wait()
+    if wait:
+        return tr('Too many attempts. Wait {0}').format(wait_label(wait))
+    if pc.verify_answer(answer):
+        return None
+    wait = pc.answer_wait()
+    return tr('Wrong answer. Wait {0}').format(wait_label(wait)) if wait else tr('Wrong answer')
+
+
+def _parental_saved(L, change, *args):
+    """Makes a change of the parental control; False, and told, if it could not be saved."""
+    try:
+        change(*args)
+    except OSError as e:
+        print(f"Parental control save error: {e}")
+        L.toast(tr('Could not save the settings. Check the disk space'), 'info', 5000)
+        return False
+    return True
+
+
+def _damaged_text():
+    return (tr('The parental control data is damaged and the PIN cannot be checked. '
+               'For safety, the launcher stays locked.')
+            + '\n\n' + tr('It is reset on the computer, not on this screen: follow "Parental control" '
+                          'in the FreeTVLauncher README.'))
+
+
+def _back_row(L):
+    return [Item('action', tr('Back'), None, icon='arrow_back', on=L.panel.pop)]
+
+
+def ask_pin(L, on_pin, desc=None, on_help=None, instead=None):
+    """The pad for the parental PIN. If the saved one is damaged nothing opens it:
+    a page that says so, with the rows of `instead`, or one to go back."""
+    pc = L.parental_control
+    if pc.is_damaged:
+        return PinInput(tr('Parental control'), on_pin, desc=_damaged_text(), on_help=on_help,
+                        instead=instead or _back_row(L))
+    return PinInput(tr('Enter PIN'), on_pin, desc=desc, on_help=on_help, wait=pc.pin_wait)
 
 
 def _recovery(L, on_ok):
     pc = L.parental_control
+    if pc.is_damaged:
+        L.toast(tr('The saved PIN is damaged and cannot be checked'), 'lock', 5000)
+        return
+    wait = pc.answer_wait()
+    if wait:
+        L.toast(tr('Too many attempts. Wait {0}').format(wait_label(wait)), 'lock', 3500)
+        return
     q_idx = pc.question
 
     def done(ans):
-        if pc.verify_answer(ans):
-            on_ok()
+        err = _check_answer(L, ans)
+        if err:
+            L.toast(err, 'lock', 3500)
         else:
-            L.toast(tr('Wrong answer'), 'lock', 3500)
+            on_ok()
     L.panel.text_input(SECURITY_QUESTIONS[q_idx % len(SECURITY_QUESTIONS)], '', done,
                        desc=tr('Answer your security question.'))
 
@@ -1493,7 +1745,8 @@ def parental_setup(L, after=None):
         if not ans.strip():
             L.toast(tr('The answer cannot be empty'), 'info')
             return
-        L.parental_control.set_pin(data['pin'], data['q'], ans)
+        if not _parental_saved(L, L.parental_control.set_pin, data['pin'], data['q'], ans):
+            return
         L.toast(tr('Parental control on'), 'lock')
         while len(L.panel.stack) > 1 and not getattr(L.panel.stack[-1], '_pc_root', False):
             L.panel.pop()
@@ -1524,9 +1777,11 @@ def parental_page(L):
     pc = L.parental_control
 
     def toggle():
-        pc.enable(not pc.is_enabled)
+        _parental_saved(L, pc.enable, not pc.is_enabled)
 
     def build():
+        if pc.is_damaged:       # nothing can be changed
+            return _back_row(L)
         if not pc.is_configured:
             return [Item('action', tr('Set up PIN'), tr('Ask for a PIN at power-on'), icon='lock',
                          on=lambda: parental_setup(L))]
@@ -1535,7 +1790,7 @@ def parental_page(L):
                  value=lambda: pc.is_enabled, on=toggle),
             Item('action', tr('Change PIN'), None, icon='key', on=lambda: parental_setup(L)),
         ]
-    page = Page(tr('Parental control'), build=build)
+    page = Page(tr('Parental control'), build=build, desc=_damaged_text() if pc.is_damaged else None)
     page._pc_root = True
     return page
 
@@ -1551,10 +1806,12 @@ def parental_entry(L):
             return err
         L.panel.replace(parental_page(L))
         return None
-    return PinInput(tr('Enter PIN'), ok, desc=tr('Required to change parental control.'),
-                    on_help=lambda: _recovery(L, lambda: (pc.disable(), L.panel.pop(),
-                                                          L.panel.replace(parental_page(L)),
-                                                          L.toast(tr('Parental control off'), 'lock'))))
+
+    def recovered():
+        if _parental_saved(L, pc.disable):
+            L.toast(tr('Parental control off'), 'lock')
+        L.panel.replace(parental_page(L))
+    return ask_pin(L, ok, tr('Required to change parental control.'), on_help=lambda: _recovery(L, recovered))
 
 
 def pin_page(L, why, then):
@@ -1569,7 +1826,15 @@ def pin_page(L, why, then):
             then()
         QTimer.singleShot(0, go)
         return None
-    return PinInput(tr('Enter PIN'), ok, desc=why)
+    return ask_pin(L, ok, why)
+
+
+def _with_pin(L, why, then):
+    """`then`, after the PIN if parental control is on: what it changes may be a way out of it."""
+    if L.parental_control.is_enabled:
+        L.panel.push(pin_page(L, why, then))
+    else:
+        then()
 
 
 def boot_lock_page(L):
@@ -1581,11 +1846,17 @@ def boot_lock_page(L):
         return None
 
     def recovered():
-        L.parental_control.disable()
-        L.toast(tr('Parental control off'), 'lock', 4000)
+        if _parental_saved(L, L.parental_control.disable):      # the answer was right: it opens either way
+            L.toast(tr('Parental control off'), 'lock', 4000)
         QTimer.singleShot(0, L.unlock)
-    return PinInput(tr('Enter PIN'), ok, desc=tr('Parental control is on.'),
-                    on_help=lambda: _recovery(L, recovered))
+
+    def power(title, label, action, icon):
+        L.panel.confirm(title, None, label, lambda: L.power_action(action), icon=icon)
+    return ask_pin(L, ok, tr('Parental control is on.'), on_help=lambda: _recovery(L, recovered), instead=[
+        Item('action', tr('Restart'), None, icon='restart',
+             on=lambda: power(tr('Restart the computer?'), tr('Restart'), 'restart', 'restart')),
+        Item('action', tr('Shut down'), None, icon='power',
+             on=lambda: power(tr('Shut down the computer?'), tr('Shut down'), 'shutdown', 'power'))])
 
 
 def sleep_timer_page(L):

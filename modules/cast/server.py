@@ -7,7 +7,10 @@ the home network, only by address (a web page cannot reach it through a domain o
 its own), no requests from web pages, and nothing large or slow.
 """
 import ipaddress
+import socket
+import socketserver
 import threading
+import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -15,7 +18,8 @@ from urllib.parse import urlsplit
 PORT = 48010
 MAX_BODY = 64 * 1024
 MAX_CLIENTS = 24
-TIMEOUT_S = 5
+TIMEOUT_S = 5                   # with nothing arriving
+WHOLE_S = 15                    # for a whole request, however little by little it comes
 WEB_ORIGINS = ('https://www.youtube.com',)
 XML = 'text/xml; charset="utf-8"'
 HOME_NETWORKS = [ipaddress.IPv4Network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
@@ -89,6 +93,8 @@ class _Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             return self._reply(Response(413))
         body = self.rfile.read(length) if length else b''
+        if len(body) < length:          # it went away half way
+            return self._reply(Response(400))
         address, port = self.connection.getsockname()[:2]
         request = Request(self.command, urlsplit(self.path).path, headers, body, peer, f'http://{address}:{port}')
         for handler in self.server.handlers:
@@ -128,7 +134,13 @@ class Server(ThreadingHTTPServer):
     def __init__(self, handlers, port=PORT, address=''):
         self.handlers = handlers
         self._clients = threading.BoundedSemaphore(MAX_CLIENTS)
+        self._open = {}             # connection -> until when
         super().__init__((address, port), _Handler)
+
+    def server_bind(self):
+        """Without the name of the computer, which HTTPServer asks the network for."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     @property
     def port(self):
@@ -140,22 +152,40 @@ class Server(ThreadingHTTPServer):
     def stop(self):
         self.shutdown()
         self.server_close()
+        self._cut(float('inf'))
+
+    def service_actions(self):
+        self._cut(time.monotonic())
+
+    def _cut(self, now):
+        """Close the connections whose time has passed."""
+        for request, until in list(self._open.items()):
+            if until <= now:
+                try:
+                    request.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass            # it has just ended
 
     def process_request(self, request, client_address):
         if not self._clients.acquire(blocking=False):
             self.shutdown_request(request)
             return
+        self._open[request] = time.monotonic() + WHOLE_S
         try:
             super().process_request(request, client_address)
         except Exception:
-            self._clients.release()
+            self._gone(request)
             raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._clients.release()
+            self._gone(request)
+
+    def _gone(self, request):
+        self._open.pop(request, None)
+        self._clients.release()
 
     def handle_error(self, request, client_address):
         """A client that went away, or was too slow, is nothing to tell."""

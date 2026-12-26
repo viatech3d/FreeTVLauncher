@@ -7,10 +7,12 @@ Wayland desktops ask for remote control permission.
 """
 import ctypes
 import ctypes.util
+import time
 from ctypes import byref, c_char_p, c_int, c_uint, c_ulong, c_void_p
 
 KEY_PRESS = 2
 SHIFT_MASK = 1
+LOOKUP_S = 1.0
 
 
 def keysym(char):
@@ -66,7 +68,11 @@ class Display:
         if not self.d:
             raise OSError('no X display')
         self.root = x.XDefaultRootWindow(self.d)
+        x.XkbSetDetectableAutoRepeat.argtypes = [c_void_p, c_int, c_void_p]
+        x.XkbSetDetectableAutoRepeat(self.d, 1, None)
         self._spare = None
+        self._mapped = {}           # spare key code -> the keysym we gave it
+        self._used = 0.0
 
     def fileno(self):
         return self.x.XConnectionNumber(self.d)
@@ -109,28 +115,36 @@ class Display:
         self.x.XFlush(self.d)
 
     def events(self):
-        """[(pressed, keysym)] of the grabbed keys that have arrived."""
+        """[(pressed, keysym, (key code, modifiers))] of the grabbed keys that have
+        arrived. A key held down is pressed again and again, and released once."""
         out, event = [], _Event()
         while self.x.XPending(self.d):
             self.x.XNextEvent(self.d, byref(event))
             if event.type in (KEY_PRESS, KEY_PRESS + 1):
                 sym = self.x.XkbKeycodeToKeysym(self.d, event.key.keycode, 0, 0)
-                out.append((event.type == KEY_PRESS, sym))
+                out.append((event.type == KEY_PRESS, sym, (event.key.keycode, event.key.state)))
         return out
 
     def _spare_code(self):
-        """A key code without symbols, to type what the layout lacks."""
+        """A key code without symbols, to type what the layout lacks. A different one
+        each time, while there are: a slow application looks up the key later."""
         if self._spare is None:
+            self._spare = []
             low, high, per = c_int(), c_int(), c_int()
             self.x.XDisplayKeycodes(self.d, byref(low), byref(high))
             for code in range(high.value, low.value - 1, -1):
                 syms = self.x.XGetKeyboardMapping(self.d, code, 1, byref(per))
-                free = not any(syms[n] for n in range(per.value))
+                if not any(syms[n] for n in range(per.value)):
+                    self._spare.append(code)
                 self.x.XFree(syms)
-                if free:
-                    self._spare = code
-                    break
-        return self._spare
+        if not self._spare:
+            return None
+        self._spare.append(self._spare.pop(0))
+        return self._spare[-1]
+
+    def _map(self, code, sym):
+        self.x.XChangeKeyboardMapping(self.d, code, 2, (c_ulong * 2)(sym, sym), 1)
+        self.x.XSync(self.d, 0)
 
     def code_for(self, sym):
         """(key code, needs shift) that produces the keysym."""
@@ -142,24 +156,39 @@ class Display:
         code = self._spare_code()
         if code is None:
             return 0, False
-        pair = (c_ulong * 2)(sym, sym)
-        self.x.XChangeKeyboardMapping(self.d, code, 2, pair, 1)
-        self.x.XSync(self.d, 0)
+        self._map(code, sym)
+        self._mapped[code] = sym
         return code, False
 
     def send(self, sym):
         """Presses and releases the keysym in the focused window."""
         code, shift = self.code_for(sym)
+        self._send(code, SHIFT_MASK if shift else 0)
+        if code in self._mapped:
+            self._used = time.monotonic()
+
+    def pass_on(self, raw):
+        """The same with a grabbed key, as it came."""
+        self._send(*raw)
+
+    def _send(self, code, state):
         window = self.focus()
         if not code or not window:
             return
         for kind in (KEY_PRESS, KEY_PRESS + 1):
             event = _Event()
             event.key = _KeyEvent(type=kind, display=self.d, window=window, root=self.root, same_screen=1,
-                                  keycode=code, state=SHIFT_MASK if shift else 0)
+                                  keycode=code, state=state)
             self.x.XSendEvent(self.d, window, 1, 1 << (kind - 2), byref(event))
         self.x.XSync(self.d, 0)
 
     def close(self):
         self.ungrab()
+        if self._mapped:
+            # the application may not have looked up the last key yet
+            time.sleep(max(0, self._used + LOOKUP_S - time.monotonic()))
+            self.x.XSync(self.d, 0)
+            for code, sym in self._mapped.items():
+                if self.x.XkbKeycodeToKeysym(self.d, code, 0, 0) == sym:    # still ours
+                    self._map(code, 0)
         self.x.XCloseDisplay(self.d)

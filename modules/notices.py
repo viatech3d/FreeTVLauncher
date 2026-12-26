@@ -27,8 +27,10 @@ class Notices:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(self.path.name + '.new')
-            tmp.write_text(json.dumps({'items': self.items, 'dismissed': self.dismissed},
-                                      ensure_ascii=False, indent=1), encoding='utf-8')
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'items': self.items, 'dismissed': self.dismissed}, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())    # before the rename: a power cut could leave it empty
             os.replace(tmp, self.path)
         except OSError as e:
             print(f'[notices] not saved: {e}')

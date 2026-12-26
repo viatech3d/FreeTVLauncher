@@ -2,8 +2,8 @@
 GamesScreen - every game of every emulator as covers, in place of the emulators' windows.
 GameMenu    - over a running game: carry on, save, load or quit.
 """
-from PyQt6.QtCore import Qt, QRectF, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QFont, QPen, QPixmap, QLinearGradient, QPainterPath
+from PyQt6.QtCore import Qt, QRect, QRectF, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QFont, QFontMetrics, QPen, QPixmap, QLinearGradient, QPainterPath
 from PyQt6.QtWidgets import QWidget
 
 from modules.i18n import tr
@@ -37,6 +37,7 @@ class GamesScreen(QWidget):
         self.tab, self.idx, self.zone = 'all', 0, 'grid'
         self.tabs = []
         self._pix = {}
+        self._wanted = None             # asked for before the scan found it
         self._back, self._back_tab = None, None
         self._letters = []              # of the list, shown for a moment after a jump
         self.anim = Animator(self)
@@ -54,9 +55,11 @@ class GamesScreen(QWidget):
     def open(self, tab=None, select=None):
         self.setGeometry(self.parentWidget().rect())
         self.set_games(self.library.snapshot(), keep=False)
-        if tab and any(t[0] == tab for t in self.tabs):
-            self.tab = tab
+        known = any(t[0] == tab for t in self.tabs)
+        if known or select:             # a list that is gone: the game is still among all
+            self.tab = tab if known else 'all'
             self._filter(select)
+        self._wanted = select if not any(g['path'] == select for g in self.games) else None
         self.zone = 'grid'
         self.picker.close()
         self.prompt.hide()
@@ -74,8 +77,11 @@ class GamesScreen(QWidget):
 
     def set_games(self, games, keep=True):
         selected = self.shown[self.idx]['path'] if keep and self.shown and self.idx < len(self.shown) else None
+        if keep and self._wanted and any(g['path'] == self._wanted for g in games):
+            selected, self._wanted = self._wanted, None
+        near = self.idx if keep else 0
         self.games = games
-        self.cover_files = {g['path']: self.covers.local(g) for g in games}
+        self.cover_files = {}               # looked for when drawn: a large library may be on a slow disk
         order = [e.id for e in EMULATORS.values()]
         have = [e for e in order if any(g['emu'] == e for g in games)]
         self.tabs = [('all', tr('All games'))]
@@ -86,9 +92,10 @@ class GamesScreen(QWidget):
         self.tabs += [(e, EMULATORS[e].platform) for e in have]
         if self.tab not in [t[0] for t in self.tabs]:
             self.tab = 'all'
-        self._filter(selected)
+        self._filter(selected, near)
 
-    def _filter(self, keep=None):
+    def _filter(self, keep=None, near=0):
+        """The games of the list, on the game `keep`; when it is not there, on the one at `near`."""
         self._letter_timer.stop()
         self.anim.jump('letters', 0.0)
         tab, store = self.tab, self.store
@@ -103,7 +110,8 @@ class GamesScreen(QWidget):
         if tab not in ('recent',):
             games = sorted(games, key=lambda g: g['title'].casefold())
         self.shown = games
-        self.idx = next((i for i, g in enumerate(games) if g['path'] == keep), 0) if keep else 0
+        near = max(0, min(near, len(games) - 1))
+        self.idx = next((i for i, g in enumerate(games) if g['path'] == keep), near) if keep else 0
         self.update()
 
     def cover_ready(self, path, file):
@@ -137,10 +145,13 @@ class GamesScreen(QWidget):
 
     # ------------------------------------------------------------------ keys
     def keyPressEvent(self, ev):
+        if not getattr(self.window(), 'inputs_enabled', True):
+            return                      # a game is opening: closing it must land where it was
         for over in (self.picker, self.prompt):
             if over.isVisible():
                 over.keyPressEvent(ev)
                 return
+        self._wanted = None
         key = ev.key()
         n, cols = len(self.shown), self._metrics()[4]
         tab_ids = [t[0] for t in self.tabs]
@@ -151,7 +162,8 @@ class GamesScreen(QWidget):
         elif key in (PREV_LETTER, NEXT_LETTER):
             self._jump(1 if key == NEXT_LETTER else -1)
         elif key in BACK_KEYS:                          # from anywhere, back to the launcher
-            self.close()
+            if not ev.isAutoRepeat():                   # held since it closed a question or the panel
+                self.close()
         elif self.zone == 'tabs' and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up,
                                              Qt.Key.Key_Down, *OK_KEYS):
             i = tab_ids.index(self.tab)
@@ -186,7 +198,7 @@ class GamesScreen(QWidget):
                 self.options.emit(game)
             else:
                 self.settings.emit()
-        elif key == Qt.Key.Key_F and self.current():
+        elif key == Qt.Key.Key_F and not ev.isAutoRepeat() and self.current():
             self.store.toggle_favorite(self.current()['path'])
             self.set_games(self.games)
         elif key == Qt.Key.Key_S and not ev.isAutoRepeat():
@@ -212,7 +224,9 @@ class GamesScreen(QWidget):
 
     # ------------------------------------------------------------------ painting
     def _cover(self, game, w, h, radius):
-        file = self.cover_files.get(game['path'])
+        if game['path'] not in self.cover_files:
+            self.cover_files[game['path']] = self.covers.local(game)
+        file = self.cover_files[game['path']]
         key = (game['path'], file, w, h)
         pm = self._pix.get(key)
         if pm is None:
@@ -225,6 +239,17 @@ class GamesScreen(QWidget):
                 self._pix.clear()
             self._pix[key] = pm
         return pm
+
+    def _title_font(self, title, w, h):
+        """The largest font, up to the usual one, with which a title fits whole, and how to draw it."""
+        flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+        for size in range(30, 15, -2):
+            f = font(self.s(size), QFont.Weight.Bold)
+            metrics = QFontMetrics(f)
+            if all(metrics.horizontalAdvance(word) <= w for word in title.split()) and \
+                    metrics.boundingRect(QRect(0, 0, int(w), 9999), flags, title).height() <= h:
+                return f, flags
+        return f, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWrapAnywhere     # a file name without spaces
 
     def _placeholder(self, game, w, h, radius):
         """A card with the name, for a game that has no cover yet."""
@@ -242,9 +267,9 @@ class GamesScreen(QWidget):
         path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
         p.fillPath(path, grad)
         p.setPen(QColor('white'))
-        p.setFont(font(s(30), QFont.Weight.Bold))
-        p.drawText(QRectF(s(14), s(20), w - s(28), h - s(80)),
-                   Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, game['title'])
+        f, flags = self._title_font(game['title'], w - s(28), h - s(80))
+        p.setFont(f)
+        p.drawText(QRectF(s(14), s(20), w - s(28), h - s(80)), flags, game['title'])
         p.setPen(QColor(255, 255, 255, 150))
         p.setFont(font(s(19)))
         p.drawText(QRectF(0, h - s(54), w, s(34)), Qt.AlignmentFlag.AlignCenter, game['platform'])
@@ -316,7 +341,7 @@ class GamesScreen(QWidget):
             p.setPen(st.on_accent if on else st.text_2)
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, label)
             x += tw + s(12)
-        count = tr('{0} games').format(len(self.shown))
+        count = games_look.games_text(len(self.shown))
         p.setPen(st.text_2)
         p.setFont(font(s(22)))
         p.drawText(QRectF(self.width() - margin - s(400), s(150), s(400), s(60)),

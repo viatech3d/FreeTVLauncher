@@ -60,6 +60,9 @@ ICONS = {
     'contrast': '', 'surround': '', 'link_off': '', 'devices': '',
     'cast': '', 'phone': '',
     'security': '', 'fit_screen': '',
+    # the weather; 'partly_cloudy' is made of two of them in draw_icon
+    'wb_sunny': '\ue430', 'nights_stay': '\uea46', 'cloud': '\ue2bd', 'dehaze': '\ue3c7',
+    'grain': '\ue3ea', 'ac_unit': '\ueb3b', 'opacity': '\ue91c', 'flash_on': '\ue3e7',
 }
 
 _fonts_loaded = False
@@ -112,9 +115,16 @@ def icon_font(px):
 
 def draw_icon(p: QPainter, name, rect: QRectF, color: QColor, px=None):
     """Draw a Material icon centred in rect."""
+    px = px or min(rect.width(), rect.height())
+    if name == 'partly_cloudy':
+        box = QRectF(rect.center().x() - px / 2, rect.center().y() - px / 2, px, px)
+        sun, cloud = px * 0.6, px * 0.8
+        draw_icon(p, 'wb_sunny', QRectF(box.right() - sun, box.top(), sun, sun), color)
+        draw_icon(p, 'cloud', QRectF(box.left(), box.bottom() - cloud, cloud, cloud), color)
+        return
     glyph = ICONS.get(name, name)
     p.save()
-    p.setFont(icon_font(px or min(rect.width(), rect.height())))
+    p.setFont(icon_font(px))
     p.setPen(color)
     p.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
     p.restore()

@@ -23,6 +23,7 @@ existing Playlist simply scans those folders. Each source keeps at most
 MAX_FILES photos (oldest removed). Offline, the cache keeps being shown.
 """
 
+import html
 import json
 import os
 import re
@@ -36,7 +37,7 @@ from urllib.request import Request, urlopen
 from modules.i18n import tr
 from modules.locale_info import lang_country
 
-from PyQt6.QtCore import QObject, pyqtSignal, Qt, QByteArray
+from PyQt6.QtCore import QBuffer, QIODevice, QObject, pyqtSignal, Qt, QByteArray
 from PyQt6.QtGui import QImage
 
 # Wikimedia's API policy asks for a contact URL in the User-Agent; without it
@@ -80,7 +81,7 @@ def _get(url, params=None, as_json=True):
 
 
 def _strip_html(s):
-    s = re.sub(r'<[^>]+>', '', s or '')
+    s = html.unescape(re.sub(r'<[^>]+>', '', s or ''))
     return re.sub(r'\s+', ' ', s).strip()
 
 
@@ -157,8 +158,10 @@ def _met_items(batch):
     random.shuffle(ids)
     seen = set()
     for oid in ids:
-        if len(out) >= batch * 2 or oid in seen:
+        if len(out) >= batch * 2:
             break
+        if oid in seen:             # found by two of the searches
+            continue
         seen.add(oid)
         try:
             o = _get(f'https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}')
@@ -184,11 +187,15 @@ class OnlinePhotoFeed(QObject):
     def __init__(self, cache_dir=None, screen_size=(1920, 1080)):
         super().__init__()
         self.cache_dir = Path(cache_dir or default_cache_dir())
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            print(f"[online-photos] cache: {e}")
         self.screen_w, self.screen_h = screen_size
         self._lock = threading.Lock()
         self._busy = False
         self.last_error = None
+        self.offline = False        # the last refresh could not reach a source
         self._index_file = self.cache_dir / 'index.json'
         self.index = self._load_index()
         if self.index.get('format') != CACHE_FORMAT:
@@ -199,24 +206,30 @@ class OnlinePhotoFeed(QObject):
     def _load_index(self):
         try:
             data = json.loads(self._index_file.read_text())
-            if isinstance(data, dict):
-                data.setdefault('photos', {})
-                data.setdefault('refreshed', {})
+            if all(isinstance(data.setdefault(k, {}), dict) for k in ('photos', 'refreshed')):
                 return data
-        except Exception:
-            pass
-        return {'photos': {}, 'refreshed': {}}
+        except FileNotFoundError:
+            return {'photos': {}, 'refreshed': {}}
+        except Exception as e:
+            print(f"[online-photos] index: {e}")
+        # damaged: only the titles are lost, the photos are still good
+        return {'photos': {}, 'refreshed': {}, 'format': CACHE_FORMAT}
 
     def _save_index(self):
         tmp = self._index_file.with_suffix('.tmp')
         with self._lock:
-            tmp.write_text(json.dumps(self.index, ensure_ascii=False, indent=1))
-        os.replace(tmp, self._index_file)
+            try:
+                tmp.write_text(json.dumps(self.index, ensure_ascii=False, indent=1))
+                os.replace(tmp, self._index_file)
+            except OSError as e:            # a full disk
+                print(f"[online-photos] index: {e}")
 
     def captions(self):
         """{absolute path: caption} for the cached photos."""
         with self._lock:
-            return {str(self.cache_dir / rel): v.get('caption', '') for rel, v in self.index['photos'].items()}
+            known = {str(self.cache_dir / rel): v.get('caption', '') for rel, v in self.index['photos'].items()}
+        # a photo without its title has a code for a name: no caption
+        return {**{str(f): '' for s in SOURCES for f in (self.cache_dir / s).glob('*.jpg')}, **known}
 
     def source_dirs(self, sources):
         return [str(self.cache_dir / s) for s in sources if s in SOURCES]
@@ -277,6 +290,7 @@ class OnlinePhotoFeed(QObject):
 
     def _work(self, sources):
         new = 0
+        self.last_error, self.offline = None, False
         try:
             for s in sources:
                 try:
@@ -287,33 +301,43 @@ class OnlinePhotoFeed(QObject):
                     else:
                         items = _met_items(SOURCES[s]['batch'])
                 except Exception as e:
-                    self.last_error = f'{s}: {e}'
+                    self.last_error, self.offline = f'{s}: {e}', True
                     print(f"[online-photos] {s} list failed: {e}")
                     continue
                 d = self.cache_dir / s
-                d.mkdir(parents=True, exist_ok=True)
                 limit = SOURCES[s].get('batch', len(items))
                 got = 0
-                for it in items:
-                    if got >= limit:
-                        break
-                    rel = f"{s}/{hashlib.sha1(it['id'].encode()).hexdigest()[:16]}.jpg"
-                    if (self.cache_dir / rel).exists():
-                        continue
-                    if self._download(it['url'], self.cache_dir / rel):
-                        with self._lock:
-                            self.index['photos'][rel] = {'caption': it['caption'], 'source': s,
-                                                         'added': time.time(), 'url': it['url']}
-                        got += 1
-                        new += 1
-                        if new in (1, 5):        # show the first photos as soon as possible
-                            self._save_index()
-                            self.updated.emit(new)
-                with self._lock:
-                    self.index['refreshed'][s] = time.time()
-                self._prune(s)
+                try:
+                    d.mkdir(parents=True, exist_ok=True)
+                    for f in d.glob('*.part'):       # cut short by a shutdown
+                        f.unlink()
+                    for it in items:
+                        if got >= limit:
+                            break
+                        rel = f"{s}/{hashlib.sha1(it['id'].encode()).hexdigest()[:16]}.jpg"
+                        there = (self.cache_dir / rel).exists()
+                        if there and rel in self.index['photos']:
+                            continue
+                        if there or self._download(it['url'], self.cache_dir / rel):
+                            with self._lock:
+                                self.index['photos'][rel] = {'caption': it['caption'], 'source': s,
+                                                             'added': time.time(), 'url': it['url']}
+                            self._save_index()       # a shutdown would lose the titles
+                            if there:
+                                continue
+                            got += 1
+                            new += 1
+                            if new in (1, 5):        # show the first photos as soon as possible
+                                self.updated.emit(new)
+                    with self._lock:
+                        self.index['refreshed'][s] = time.time()
+                    self._prune(s)
+                except OSError as e:                 # a full disk: the rest would not fit either
+                    self.last_error = f'{s}: {e}'
+                    print(f"[online-photos] {s}: {e}")
                 self._save_index()
-            self.last_error = None if new or not self.last_error else self.last_error
+            if new:
+                self.last_error = None
         finally:
             self._busy = False
             self.updated.emit(new)
@@ -323,6 +347,9 @@ class OnlinePhotoFeed(QObject):
             data = _get(url, as_json=False)
         except Exception as e:
             print(f"[online-photos] download failed {url}: {e}")
+            return False
+        if data[:2] == b'\xff\xd8' and b'\xff\xd9' not in data[-4096:]:
+            print(f"[online-photos] incomplete {url}")       # Qt would take it, half grey
             return False
         img = QImage.fromData(QByteArray(data))
         if img.isNull() or img.width() < 1000:
@@ -334,9 +361,16 @@ class OnlinePhotoFeed(QObject):
             img = img.scaled(int(img.width() * scale), int(img.height() * scale),
                              Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
         tmp = dest.with_suffix('.part')
-        if not img.save(str(tmp), 'JPG', 92):
+        out = QBuffer()
+        out.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not img.save(out, 'JPG', 92):
             return False
-        os.replace(tmp, dest)
+        try:                        # QImage.save() to a file does not always notice a full disk
+            tmp.write_bytes(bytes(out.data()))
+            os.replace(tmp, dest)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
         return True
 
     def _prune(self, source):

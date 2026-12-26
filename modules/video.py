@@ -33,7 +33,10 @@ LOCAL_DIR = Path(__file__).resolve().parent.parent / 'assets' / 'wallpapers_vide
 CACHE_FILE = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'FreeTVLauncher' / 'videos.json'
 CACHE_SECONDS = 7 * 24 * 3600
 VIDEO_EXT = ('.mp4', '.mkv', '.webm', '.mov', '.m4v')
-STALL_MS = 20000
+WATCH_MS = 1000
+COVER_S = 5
+STALL_S = 20
+CATALOG_RETRY_S = 60
 MAX_FAILURES = 5
 
 # quality -> catalog fields to try, best match first
@@ -55,7 +58,10 @@ def user_videos_dir():
         out = ''
     base = Path(out) if out and Path(out) != Path.home() else Path.home() / 'Videos'
     folder = base / 'FreeTVLauncher-Fondos'
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:            # a full or read-only disk
+        print(f"[video] {folder}: {e}")
     return folder
 
 
@@ -157,9 +163,10 @@ class VideoWallpaper:
         self._signals.catalog_ready.connect(self._on_catalog)
         self._rotation = QTimer(parent)
         self._rotation.timeout.connect(self.next_video)
-        self._stall = QTimer(parent)
-        self._stall.setSingleShot(True)
-        self._stall.timeout.connect(self._check_stall)
+        self.playing = False        # else a photo is over it
+        self._since = 0.0           # when the current video was asked for
+        self._watch = QTimer(parent)
+        self._watch.timeout.connect(self._check)
         self._load_cache()
 
     def get_config(self):
@@ -178,8 +185,8 @@ class VideoWallpaper:
             data = json.loads(CACHE_FILE.read_text(encoding='utf-8'))
             if data['url'] != self.catalog_url:
                 return False
-            self._remote = data['entries']
-            return time.time() - data['fetched'] < CACHE_SECONDS
+            self._remote = [e for e in data['entries'] if isinstance(e, dict)]
+            return bool(self._remote) and time.time() - data['fetched'] < CACHE_SECONDS
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
@@ -191,14 +198,21 @@ class VideoWallpaper:
             r = requests.get(self.catalog_url, timeout=20)
             r.raise_for_status()
             entries = [e for e in r.json() if isinstance(e, dict)]
-            CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            CACHE_FILE.write_text(json.dumps({'url': self.catalog_url, 'fetched': time.time(),
-                                              'entries': entries}), encoding='utf-8')
+            if not entries:
+                raise ValueError('no videos in it')
             self._remote = entries
-            return True
         except (requests.RequestException, OSError, ValueError, TypeError) as e:
             print(f"[video] catalog: {e}")
             return bool(self._remote)
+        tmp = CACHE_FILE.with_suffix('.tmp')
+        try:
+            CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps({'url': self.catalog_url, 'fetched': time.time(),
+                                       'entries': entries}), encoding='utf-8')
+            os.replace(tmp, CACHE_FILE)
+        except OSError as e:                # a full disk: it is asked for again next time
+            print(f"[video] catalog cache: {e}")
+        return True
 
     def validate_catalog(self):
         """Drop remote videos that do not answer. Returns (alive, dead). Blocks."""
@@ -269,7 +283,8 @@ class VideoWallpaper:
 
     def _stop(self):
         self._rotation.stop()
-        self._stall.stop()
+        self._watch.stop()
+        self.playing = False
         if self.surface:
             self.surface.release()
             self.surface.hide()
@@ -296,13 +311,18 @@ class VideoWallpaper:
             return False
         self.enabled = True
         self._failures = 0
-        self.background.suspend_for_video()
-        self.surface.lower()
+        self._since = time.monotonic()
+        self.background.cover_video()       # until there is something to see
         self._refresh_in_background()
         if self._choices():
             self.next_video()
-        self._rotation.start(self.interval_seconds * 1000)
+        if not self._paused:
+            self._run_timers()
         return True
+
+    def _run_timers(self):
+        self._rotation.start(self.interval_seconds * 1000)
+        self._watch.start(WATCH_MS)
 
     def next_video(self):
         if not (self.enabled and self.player):
@@ -315,31 +335,46 @@ class VideoWallpaper:
         self.current_entry = random.choice(choices)
         self.player.play(self._url(self.current_entry))
         self.player.pause = self._paused
-        if not self._paused:
-            self._stall.start(STALL_MS)
+        self._since = time.monotonic()
         self.background.on_change and self.background.on_change()
 
-    def _check_stall(self):
-        """A video that never started: try another, give up after a few."""
-        if not self.player or self.player.time_pos is not None:
-            self._failures = 0
+    def _check(self):
+        """A photo covers the video while there is none to see. One that does not
+        start, or that ends (no network): try another, give up after a few."""
+        if not self.player:
             return
-        self._failures += 1
-        if self._failures < MAX_FAILURES:
-            self.next_video()
+        waited = time.monotonic() - self._since
+        if self.player.time_pos is not None:
+            self._failures = 0
+            if not self.playing:
+                self.playing = True
+                self.background.suspend_for_video()
+            return
+        if self.playing and (waited > COVER_S or (waited > 1.5 and self.player.idle_active)):
+            self.playing = False
+            self.background.cover_video()
+        if self.current_entry is None:
+            if waited > CATALOG_RETRY_S:
+                self._since = time.monotonic()
+                self._refresh_in_background()
+        elif waited > STALL_S and self._failures < MAX_FAILURES:
+            self._failures += 1
+            if self._failures < MAX_FAILURES:
+                self.next_video()
 
     def pause_for_app_focus(self):
         self._paused = True
         if self.player:
             self.player.pause = True
             self._rotation.stop()
-            self._stall.stop()
+            self._watch.stop()
 
     def resume_from_app_focus(self):
         self._paused = False
         if self.player and self.enabled:
             self.player.pause = False
-            self._rotation.start(self.interval_seconds * 1000)
+            self._since, self._failures = time.monotonic(), 0
+            self._run_timers()
 
     def resize_to_parent(self):
         if self.surface:

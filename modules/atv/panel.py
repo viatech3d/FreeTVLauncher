@@ -25,14 +25,16 @@ from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QFont, QFontMetrics, QKeyEvent, QPen
 from PyQt6.QtWidgets import QWidget
 
-from modules.i18n import tr
+from modules.i18n import LANGUAGE, tr
 from modules.atv import theme
 from modules.atv.theme import draw_icon, font, with_alpha
 from modules.atv.anim import Animator
+from modules.keyboard.board import LANGUAGES
 
 W = QFont.Weight
 OK_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select)
 BACK_KEYS = (Qt.Key.Key_Escape, Qt.Key.Key_Back)
+ACCENTS = {'de': 'äöüß', **{lang: accents for lang, (_, _, accents) in LANGUAGES.items() if accents}}
 
 
 class Item:
@@ -144,7 +146,10 @@ class TextInput(Page):
         self.on_done = on_done
         self.password = password
         self.symbols = False
+        known = ''.join(self.LETTERS + self.SYMBOLS)
+        self.accents = ''.join(c for c in ACCENTS.get(LANGUAGE, '') if c not in known)     # with the symbols
         self.shift = False
+        self.pressed = False     # OK was pressed here: until then, its repeats are of the press that opened it
         self.kr, self.kc = 1, 0
         super().__init__(title, items=[Item('info', '')], desc=desc, breadcrumb=breadcrumb)
 
@@ -153,6 +158,9 @@ class TextInput(Page):
         out = []
         for r in base:
             out.append([(ch.upper() if self.shift else ch, 1) for ch in r])
+        if self.symbols and self.accents:
+            span = min(1, 10 / len(self.accents))
+            out.append([(ch.upper() if self.shift and ch != 'ß' else ch, span) for ch in self.accents])
         out.append(list(self.SPECIAL))
         return out
 
@@ -178,6 +186,7 @@ class TextInput(Page):
         """Returns 'done' when the user confirmed."""
         if k == 'mode':
             self.symbols = not self.symbols
+            self.kr, self.kc = len(self.rows()) - 1, 0      # the row of accents moves this key
         elif k == 'shift':
             self.shift = not self.shift
         elif k == 'space':
@@ -193,34 +202,58 @@ class TextInput(Page):
         return None
 
 
+def wait_label(seconds):
+    return f'{seconds} s' if seconds < 60 else f'{seconds // 60}:{seconds % 60:02d} min'
+
+
 class PinInput(Page):
-    """4-digit PIN pad. on_pin(pin) returns an error message, or None when accepted."""
+    """4-digit PIN pad. on_pin(pin) returns an error message, or None when accepted.
+
+    wait() tells the seconds left after too many attempts: until it is 0 the digits
+    do nothing. With `instead`, the page is a list of those items, without the pad:
+    no PIN can be accepted."""
     KEYS = [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['bksp', '0', 'help']]
 
-    def __init__(self, title, on_pin, desc=None, on_help=None, length=4, breadcrumb=None):
+    def __init__(self, title, on_pin, desc=None, on_help=None, length=4, breadcrumb=None, wait=None, instead=None):
         self.pin = ''
         self.error = ''
         self.on_pin = on_pin
         self.on_help = on_help
         self.length = length
+        self.wait = wait
+        self.left = 0           # seconds, as of the last check_wait
+        self.has_pad = not instead
         self.kr, self.kc = 0, 1
-        super().__init__(title, items=[Item('info', '')], desc=desc, breadcrumb=breadcrumb)
+        super().__init__(title, items=instead or [Item('info', '')], desc=desc, breadcrumb=breadcrumb)
 
     def key_at(self):
         return self.KEYS[self.kr][self.kc]
 
+    def check_wait(self):
+        """The seconds left. A wait that starts or ends leaves no digits behind."""
+        left = self.wait() if self.wait and self.has_pad else 0
+        if bool(left) != bool(self.left):
+            self.pin = ''
+            if not left:
+                self.error = ''
+        self.left = left
+        return left
+
     def press(self, k):
-        if k == 'bksp':
-            self.pin = self.pin[:-1]
-        elif k == 'help':
+        if k == 'help':
             if self.on_help:
                 self.on_help()
+        elif self.check_wait():
+            self.error = tr('Too many attempts. Wait {0}').format(wait_label(self.left))
+        elif k == 'bksp':
+            self.pin = self.pin[:-1]
         elif len(self.pin) < self.length:
             self.pin += k
             self.error = ''
             if len(self.pin) == self.length:
                 pin, self.pin = self.pin, ''
                 self.error = self.on_pin(pin) or ''
+                self.check_wait()
 
 
 class KeyCapture(Page):
@@ -248,6 +281,9 @@ class SidePanel(QWidget):
         self.locked = False          # PIN boot lock: cannot be dismissed
         self._capture_timer = QTimer(self)
         self._capture_timer.timeout.connect(self._capture_tick)
+        self._wait_timer = QTimer(self)     # only with a PIN pad that waits in sight
+        self._wait_timer.setInterval(250)
+        self._wait_timer.timeout.connect(self._watch_wait)
         self.hide()
 
     # ------------------------------------------------------------------ API
@@ -256,6 +292,8 @@ class SidePanel(QWidget):
         return self.s(700)
 
     def open(self, page):
+        for pg in reversed(self.stack):
+            self._leave(pg)
         self.stack = [page]
         self.is_open = True
         self.setGeometry(self.parentWidget().rect())
@@ -266,6 +304,7 @@ class SidePanel(QWidget):
         self.a.set('open', 1.0)
         self.a.jump('pg', 1.0)
         self._sound('navigate')
+        self._watch_wait()
         self.update()
 
     def close(self, silent=False, force=False):
@@ -278,6 +317,7 @@ class SidePanel(QWidget):
         self.a.set('open', 0.0)
         if not silent:
             self._sound('back')
+        self._wait_timer.stop()
         self.hide()
         self.closed.emit()
 
@@ -287,6 +327,7 @@ class SidePanel(QWidget):
             self._capture_timer.start(250)
         self.a.jump('pg', 0.0)
         self.a.set('pg', 1.0)
+        self._watch_wait()
         self.update()
 
     def pop(self):
@@ -300,6 +341,7 @@ class SidePanel(QWidget):
         self.a.jump('pg', 0.0)
         self.a.set('pg', 1.0)
         self._sound('back')
+        self._watch_wait()
         self.update()
 
     def replace(self, page):
@@ -483,7 +525,7 @@ class SidePanel(QWidget):
         if isinstance(page, TextInput):
             self._paint_text_input(p, page, x0)
             return
-        if isinstance(page, PinInput):
+        if isinstance(page, PinInput) and page.has_pad:
             self._paint_pin(p, page, x0)
             return
         if isinstance(page, KeyCapture):
@@ -495,13 +537,25 @@ class SidePanel(QWidget):
         page._layout = layout
         # scroll to keep focus visible
         view_top, view_bot = top, self.height() - s(48)
-        fr = next((r for i, r in layout if i == page.idx), None)
+        rects = dict(layout)
+        fr = rects.get(page.idx)
         target = page.scroll
         if fr is not None:
-            if fr.bottom() - target > view_bot:
-                target = fr.bottom() - view_bot
-            if fr.top() - target < view_top:
-                target = fr.top() - view_top
+            # headings and notes take no focus: they come into view with the item next to them
+            first = last = page.idx
+            while first > 0 and not page.items[first - 1].focusable:
+                first -= 1
+            while last + 1 < len(page.items) and not page.items[last + 1].focusable:
+                last += 1
+            view = view_bot - view_top
+            top_y = max(rects[first].top(), fr.bottom() - view)
+            bottom_y = fr.bottom()
+            if last + 1 == len(page.items):
+                bottom_y = max(bottom_y, min(rects[last].bottom(), fr.top() + view))
+            if bottom_y - target > view_bot:
+                target = bottom_y - view_bot
+            if top_y - target < view_top:
+                target = top_y - view_top
         target = max(0.0, target)
         page.scroll = target
         key = ('scroll', id(page))
@@ -720,13 +774,22 @@ class SidePanel(QWidget):
         d = s(22)
         gap = s(26)
         total = page.length * d + (page.length - 1) * gap
-        for i in range(page.length):
-            rr = QRectF(cx - total / 2 + i * (d + gap), top + s(10), d, d)
-            p.setPen(QPen(theme.TEXT, s(2)))
-            p.setBrush(theme.TEXT if i < len(page.pin) else Qt.BrushStyle.NoBrush)
-            p.drawEllipse(rr)
+        if page.left:       # in the place of the digits and of the error
+            p.setPen(theme.DANGER)
+            p.setFont(font(s(22), W.Medium))
+            p.drawText(QRectF(x0, top, self.pw, s(34)), Qt.AlignmentFlag.AlignCenter, tr('Too many attempts'))
+            p.setPen(theme.TEXT)
+            p.setFont(font(s(30), W.Medium))
+            p.drawText(QRectF(x0, top + s(36), self.pw, s(46)), Qt.AlignmentFlag.AlignCenter,
+                       tr('Wait {0}').format(wait_label(page.left)))
+        else:
+            for i in range(page.length):
+                rr = QRectF(cx - total / 2 + i * (d + gap), top + s(10), d, d)
+                p.setPen(QPen(theme.TEXT, s(2)))
+                p.setBrush(theme.TEXT if i < len(page.pin) else Qt.BrushStyle.NoBrush)
+                p.drawEllipse(rr)
         y = top + s(56)
-        if page.error:
+        if page.error and not page.left:
             p.setPen(theme.DANGER)
             p.setFont(font(s(19), W.Medium))
             p.drawText(QRectF(x0, y, self.pw, s(28)), Qt.AlignmentFlag.AlignCenter, page.error)
@@ -744,12 +807,19 @@ class SidePanel(QWidget):
                 p.setBrush(theme.FOCUS_BG if focused else theme.SURFACE_2)
                 p.drawEllipse(rect)
                 fg = theme.FOCUS_TEXT if focused else theme.TEXT
+                if page.left and key != 'help':     # it does nothing now
+                    fg = with_alpha(fg, 0.4)
                 if key == 'bksp':
                     draw_icon(p, 'backspace', rect, fg, px=s(32))
                 elif key == 'help':
                     p.setPen(fg)
-                    p.setFont(font(s(17), W.Medium))
-                    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, tr('Forgot it?'))
+                    text = tr('Forgot it?')
+                    f = font(s(17), W.Medium)
+                    wide = QFontMetrics(f).horizontalAdvance(text)
+                    if wide > k - s(8):     # a long word is smaller, not cut
+                        f = font(s(17) * (k - s(8)) / wide, W.Medium)
+                    p.setFont(f)
+                    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
                 else:
                     p.setPen(fg)
                     p.setFont(font(s(36)))
@@ -784,6 +854,28 @@ class SidePanel(QWidget):
             self.pop()
         self.update()
 
+    def _watch_wait(self):
+        """The countdown of the PIN pad on top, if it has one and it is in sight."""
+        page = self.stack[-1] if self.stack else None
+        if not isinstance(page, PinInput):
+            self._wait_timer.stop()
+            return
+        shown = page.left
+        if page.check_wait() != shown:
+            self.update()
+        if not (page.left and self.isVisible()):
+            self._wait_timer.stop()
+        elif not self._wait_timer.isActive():
+            self._wait_timer.start()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._watch_wait()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._wait_timer.stop()
+
     def _key_pin(self, page, ev):
         key = ev.key()
         if key in BACK_KEYS:
@@ -801,11 +893,13 @@ class SidePanel(QWidget):
         elif key in OK_KEYS and not ev.isAutoRepeat():
             if page.key_at() == 'help' and not page.on_help:
                 return
-            self._sound('select')
+            if page.key_at() == 'help' or not page.check_wait():
+                self._sound('select')
             page.press(page.key_at())
             return
         elif Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
-            page.press(chr(key))
+            if not ev.isAutoRepeat():       # held, it would complete wrong PINs
+                page.press(chr(key))
             return
         elif key == Qt.Key.Key_Backspace:
             page.press('bksp')
@@ -827,8 +921,9 @@ class SidePanel(QWidget):
             self._key_text(page, ev)
             self.update()
             return
-        if isinstance(page, PinInput):
+        if isinstance(page, PinInput) and page.has_pad:
             self._key_pin(page, ev)
+            self._watch_wait()
             self.update()
             return
         if isinstance(page, KeyCapture):
@@ -967,7 +1062,9 @@ class SidePanel(QWidget):
                 page.kc += 1
                 self._sound('navigate')
         elif key in OK_KEYS:
-            if ev.isAutoRepeat() and page.key_at() == 'done':
+            if not ev.isAutoRepeat():
+                page.pressed = True
+            elif not page.pressed or page.key_at() in ('done', 'shift', 'mode'):
                 return
             self._press_key(page, page.key_at())
         elif key == Qt.Key.Key_Backspace:
@@ -1001,6 +1098,7 @@ class SidePanel(QWidget):
                 elif act[0] == 'pin' and isinstance(page, PinInput):
                     page.kr, page.kc = act[1], act[2]
                     page.press(page.key_at())
+                    self._watch_wait()
                 elif act[0] == 'key' and isinstance(page, TextInput):
                     page.kr, page.kc = act[1], act[2]
                     self._press_key(page, page.key_at())

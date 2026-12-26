@@ -79,8 +79,11 @@ def _written(home, game, slot, before):
         if now and now != before:
             if last is None:
                 end = time.monotonic() + WRITE_WAIT_S
-            if now == last and now[2] and emu.state_whole(now[0]):
-                return True
+            try:
+                if now == last and now[2] and emu.state_whole(now[0]):
+                    return True
+            except OSError:
+                pass                            # the emulator is putting it in its place: look again
             last = now
         time.sleep(KEY_GAP_S)
     return False

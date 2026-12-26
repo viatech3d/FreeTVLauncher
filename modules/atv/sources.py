@@ -20,10 +20,12 @@ import os
 import re
 import subprocess
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import QBuffer, QFileSystemWatcher, QIODevice, QObject, QTimer, pyqtSignal
+from PyQt6.QtGui import QImageReader
 
 SCHEMA = 'ftvl.rows/1'
 MAX_FILES = 20
@@ -34,6 +36,7 @@ MAX_IMAGE = 5_000_000
 KEEP_IMAGES = 400
 REFRESH_HOURS = 3
 REFRESH_TIMEOUT = 150
+IMAGE_TRIES = 10            # one a minute while the network does not answer
 ID = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,40}$')
 TEXT = ('subtitle', 'meta', 'overview', 'duration', 'badge')
 IMAGES = ('card', 'backdrop', 'logo')
@@ -41,7 +44,12 @@ UA = 'Mozilla/5.0 (X11; Linux x86_64) FreeTVLauncher'
 
 
 def _text(value, limit=400):
-    return value.strip()[:limit] if isinstance(value, str) else ''
+    # without lone surrogates, which JSON allows and nothing else does
+    return value.strip()[:limit].encode('utf-8', 'replace').decode() if isinstance(value, str) else ''
+
+
+def _list(value):
+    return value if isinstance(value, list) else []
 
 
 def _command(value):
@@ -61,11 +69,11 @@ def parse(data):
     app = data.get('app') if isinstance(data.get('app'), dict) else {}
     commands = {k: _command(app.get(k)) for k in ('play', 'open', 'refresh')}
     rows = []
-    for r in (data.get('rows') or [])[:MAX_ROWS]:
+    for r in _list(data.get('rows'))[:MAX_ROWS]:
         if not (isinstance(r, dict) and isinstance(r.get('id'), str) and ID.match(r['id'])):
             continue
         items = []
-        for it in (r.get('items') or [])[:MAX_ITEMS]:
+        for it in _list(r.get('items'))[:MAX_ITEMS]:
             if not isinstance(it, dict):
                 continue
             item_id, title = _text(it.get('id'), 120), _text(it.get('title'), 200)
@@ -79,7 +87,7 @@ def parse(data):
             try:
                 p = float(it.get('progress'))
                 item['progress'] = min(1.0, max(0.0, p)) if p > 0 else 0.0
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 item['progress'] = 0.0
             items.append(item)
         title = _text(r.get('title'), 80)
@@ -100,6 +108,23 @@ def argv(source, item):
     return [a.replace('{target}', item['target']) for a in cmd] if cmd else None
 
 
+def save_image(path, data):
+    """Keep a downloaded picture, whole or not at all. False if it is not one."""
+    buffer = QBuffer()
+    buffer.setData(data)
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    if not QImageReader(buffer).canRead():
+        return False
+    part = path.with_name(f'{path.name}.{threading.get_ident()}.part')
+    try:
+        part.write_bytes(data)
+        os.replace(part, path)
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
+    return True
+
+
 class SourceFeed(QObject):
     updated = pyqtSignal()
     image_ready = pyqtSignal()
@@ -111,6 +136,9 @@ class SourceFeed(QObject):
         self.image_dir = Path(cache_dir) / 'sources'
         self.sources = {}           # id -> parsed source
         self._seen = None
+        self._read = []             # the sources in the files, installed or not
+        self._more = False          # something changed while downloading pictures
+        self._failed = {}           # picture address -> times the network did not answer
         self._busy = False
         self._fetching = False
         self._refreshed.connect(self.load)
@@ -142,27 +170,44 @@ class SourceFeed(QObject):
     def load(self):
         try:
             files = sorted(self.folder.glob('*.json'))[:MAX_FILES]
-            stamp = [(f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files]
         except OSError:
-            files, stamp = [], []
-        if stamp == self._seen:
-            return
-        self._seen = stamp
-        sources = {}
+            files = []
+        stamp = []
         for f in files:
             try:
-                if f.stat().st_size > MAX_BYTES:
-                    continue
-                src = parse(json.loads(f.read_text(encoding='utf-8')))
-            except (OSError, ValueError):
-                continue
-            if src and src['rows'] and installed(src):
-                sources[src['id']] = src
-        self.sources = sources
-        self.updated.emit()
-        if not self._fetching:
+                st = f.stat()
+                stamp.append((f.name, st.st_mtime_ns, st.st_size))
+            except OSError:         # gone meanwhile
+                pass
+        changed = stamp != self._seen
+        if changed:
+            self._seen = stamp
+            self._read = [s for s in map(self._parsed, files) if s]
+        # the apps come and go without touching their files
+        sources = {s['id']: s for s in self._read if installed(s)}
+        if changed or list(sources) != list(self.sources):
+            changed = True
+            self.sources = sources
+            self.updated.emit()
+        if self._fetching:
+            self._more = self._more or changed
+        elif changed or self._more or any(n < IMAGE_TRIES for n in self._failed.values()):
             self._fetching = True
             threading.Thread(target=self._fetch_images, daemon=True).start()
+
+    @staticmethod
+    def _parsed(path):
+        """The source in a file, or None. Another app wrote it: anything may be in there."""
+        try:
+            if path.stat().st_size > MAX_BYTES:
+                return None
+            src = parse(json.loads(path.read_text(encoding='utf-8')))
+            if src and src['rows']:
+                installed(src)          # a path no system accepts raises here
+                return src
+        except Exception as e:
+            print(f'[sources] {path.name}: {type(e).__name__}')
+        return None
 
     def rows(self):
         """[(key, source, row)] in file order; the key is what Home orders rows by."""
@@ -189,14 +234,21 @@ class SourceFeed(QObject):
 
     def _fetch_images(self):
         try:
-            self._download()
+            while True:
+                self._more = False
+                self._download()
+                if not self._more:
+                    break
         finally:
             self._fetching = False
 
     def _download(self):
         wanted = {u for s in self.sources.values() for r in s['rows'] for it in r['items']
                   for u in (it['card'], it['backdrop']) if u.startswith(('https://', 'http://'))}
+        failed = {u: n for u, n in self._failed.items() if u in wanted}
         for url in sorted(wanted):
+            if failed.get(url, 0) >= IMAGE_TRIES:
+                continue
             dst = self._file(url)
             if dst.is_file() and dst.stat().st_size > 0:
                 continue
@@ -204,11 +256,17 @@ class SourceFeed(QObject):
                 req = urllib.request.Request(url, headers={'User-Agent': UA})
                 with urllib.request.urlopen(req, timeout=10) as r:
                     data = r.read(MAX_IMAGE + 1)
-                if 1000 < len(data) <= MAX_IMAGE:
-                    dst.write_bytes(data)
+                failed.pop(url, None)
+                if 1000 < len(data) <= MAX_IMAGE and save_image(dst, data):
                     self.image_ready.emit()
-            except Exception as e:
+            except urllib.error.HTTPError as e:     # it answered: there is no such picture
+                failed.pop(url, None)
                 print(f'[sources] image: {e}')
+            except Exception as e:
+                if url not in failed:
+                    print(f'[sources] image: {e}')
+                failed[url] = failed.get(url, 0) + 1
+        self._failed = failed
         keep = {self._file(u).name for u in wanted}
         old = sorted(self.image_dir.glob('*.img'), key=lambda p: p.stat().st_mtime)
         for p in old[:-KEEP_IMAGES]:

@@ -1,6 +1,12 @@
 import unittest
 
+from PyQt6.QtGui import QImage, QPainter
+from PyQt6.QtWidgets import QApplication
+
+from modules.atv.theme import Scale
 from modules.keyboard import board as b
+
+app = QApplication.instance() or QApplication([])
 
 
 def go(board, action=None, value=None):
@@ -31,6 +37,20 @@ class LayoutTest(unittest.TestCase):
         for lang in ('en', 'es', 'fr', 'de', 'it', 'xx'):
             self.assertTrue(set('abcdefghijklmnopqrstuvwxyz') <= texts(b.Board(lang)), lang)
 
+    def test_every_sign_of_a_password_or_an_address(self):
+        """Where the last row had the accents, there were no brackets, bars or tildes."""
+        for lang in ('en', 'es', 'fr', 'de', 'it', 'xx'):
+            found, board = set(), b.Board(lang)
+            for board.page in ('letters', 'symbols'):
+                for board.shift in (False, True):
+                    found |= texts(board)
+            self.assertEqual({chr(n) for n in range(32, 127)} - found, set(), lang)
+
+    def test_every_accent_of_french(self):
+        board = b.Board('fr')
+        board.page = 'symbols'
+        self.assertTrue(set('àâçéèêëîïôùûœ') <= texts(board))
+
     def test_keys_for_the_kind_of_field(self):
         board = b.Board('en')
         board.set_content(0, b.PURPOSE_EMAIL)
@@ -48,6 +68,35 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(board.secret)
         board.set_content(b.HINT_SENSITIVE, 0)
         self.assertTrue(board.secret)
+
+
+class PreviewTest(unittest.TestCase):
+    def drawn(self, before, after):
+        """The line of text above the keys, and whether it fits."""
+        texts = []
+
+        class Painter(QPainter):
+            def drawText(self, *args):
+                texts.append((args[-1], self.fontMetrics().horizontalAdvance(args[-1]) <= args[0].width()))
+                super().drawText(*args)
+        board = b.Board('es')
+        board.preview = (before, after)
+        image = QImage(1920, 440, QImage.Format.Format_ARGB32_Premultiplied)
+        painter = Painter(image)
+        board.paint(painter, 1920, 440, Scale(1920, 1080))
+        painter.end()
+        return texts[0]
+
+    def test_the_cursor_is_always_seen(self):
+        long = 'some words and more ' * 30
+        for before, after in ((long, ''), ('', long), (long, long), ('short', long), (long, 'short')):
+            text, fits = self.drawn(before, after)
+            self.assertTrue(fits, text)
+            self.assertIn('|', text)
+            self.assertTrue(before[-5:] + '|' + after[:5] in text, text)
+
+    def test_several_lines_are_drawn_as_one(self):
+        self.assertEqual(self.drawn('one\ntwo', '\nthree')[0], 'one two| three')
 
 
 class NavigationTest(unittest.TestCase):
@@ -84,6 +133,22 @@ class NavigationTest(unittest.TestCase):
         go(board, 'page')
         board.press()
         self.assertEqual(board.page, 'letters')
+
+    def test_changing_the_page_leaves_the_focus_on_the_way_back(self):
+        for lang in ('es', 'en', 'fr'):
+            board = b.Board(lang)
+            for page in ('symbols', 'letters'):
+                go(board, 'page')
+                board.press()
+                self.assertEqual(board.page, page)
+                self.assertEqual(board.focused().action, 'page')
+
+    def test_accents_follow_shift(self):
+        board = b.Board('es')
+        board.shift = True
+        go(board, 'page')
+        board.press()
+        self.assertTrue({'Á', 'É'} <= texts(board))
 
     def test_focus_survives_a_shorter_page(self):
         board = b.Board('en')

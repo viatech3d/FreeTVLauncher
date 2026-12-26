@@ -1,8 +1,10 @@
 """16:9 app covers from SteamGridDB, saved as tiles/<name>.<ext>."""
+import os
 from pathlib import Path
 from urllib.parse import quote
 
 import requests
+from PyQt6.QtGui import QImage
 
 from modules.atv.art import safe_name
 
@@ -34,6 +36,14 @@ class CoverSource:
         ext = Path(url.split('?')[0]).suffix.lower()
         image = requests.get(url, timeout=30)
         image.raise_for_status()
+        if QImage.fromData(image.content).isNull():     # an error page, a cut download
+            return None
         dest = self.tiles_dir / f"{safe_name(name)}{ext if ext in ('.png', '.jpg', '.jpeg', '.webp') else '.png'}"
-        dest.write_bytes(image.content)
+        tmp = dest.with_name(dest.name + '.part')
+        try:
+            tmp.write_bytes(image.content)
+            os.replace(tmp, dest)
+        except OSError:             # a full disk: no half cover may stay
+            tmp.unlink(missing_ok=True)
+            raise
         return dest

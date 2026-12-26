@@ -2,11 +2,15 @@ import os
 import unittest
 from unittest import mock
 
+from PyQt6.QtGui import QImage, QPainter
+from PyQt6.QtWidgets import QApplication
+
 from modules.atv.theme import Scale
 from modules.keyboard import __main__ as im
 from modules.keyboard import wire
 from modules.keyboard.board import Board
 
+app = QApplication.instance() or QApplication([])
 UP, DOWN, LEFT, RIGHT, ENTER, ESC, BACKSPACE, KEY_A = 103, 108, 105, 106, 28, 1, 14, 30
 CONTEXT, GRAB = 20, 21
 
@@ -225,6 +229,95 @@ class StartTest(unittest.TestCase):
             method = Started(conn, Board('en'), Scale, qt)
         conn.roundtrip()
         self.assertIsNotNone(method.context)
+
+
+class Screen(Conn):
+    """A compositor with a scaled TV: `events` is what it says of it."""
+    IDS = {'wl_compositor': 2, 'wl_shm': 3, 'wl_output': 4, 'zwp_input_panel_v1': 5, 'zwp_input_method_v1': 6,
+           'zxdg_output_manager_v1': 7}
+
+    def __init__(self, events, logical=None):
+        super().__init__()
+        self.events, self.logical, self.last, self.surface = events, logical, 100, None
+        self.globals = dict.fromkeys(n for n in self.IDS if logical or n != 'zxdg_output_manager_v1')
+
+    def new_id(self, handler=None):
+        self.last += 1
+        self.handlers[self.last] = handler
+        return self.last
+
+    def bind(self, name, version, handler=None):
+        self.handlers[self.IDS[name]] = handler
+        return self.IDS[name]
+
+    def roundtrip(self):
+        for opcode, payload in self.events:
+            self.handlers[4](opcode, wire.Reader(payload))
+        for obj, opcode, payload in self.sent:
+            if self.logical and (obj, opcode) == (7, 1):
+                self.handlers[wire.Reader(payload).u()](1, wire.Reader(wire.i(self.logical[0]) + wire.i(self.logical[1])))
+
+    def of(self, obj, opcode):
+        return [payload for o, op, payload in self.sent if (o, op) == (obj, opcode)]
+
+
+def ints(payload):
+    return [wire.Reader(payload[n:]).i() for n in range(0, len(payload), 4)]
+
+
+class ScaledScreenTest(unittest.TestCase):
+    MODE = (1, wire.u(1) + wire.i(3840) + wire.i(2160) + wire.i(60000))
+
+    def start(self, conn):
+        qt = mock.Mock(QTimer=lambda: mock.Mock(), QImage=QImage, QPainter=QPainter)
+        self.m = im.InputMethod(conn, Board('en'), Scale, qt)
+        return self.m
+
+    def check(self, conn, method, logical, factor):
+        width, height = method.size
+        self.assertEqual(width, logical[0] * factor)
+        self.assertEqual(height % factor, 0)
+        self.assertLess(height, logical[1] * factor / 2)
+        self.assertEqual(ints(conn.of(method.surface, 8)[-1]), [factor])
+
+    def test_the_panel_is_as_wide_as_the_screen(self):
+        for factor, logical in ((1, None), (2, None), (3, None), (2, (2560, 1440))):
+            with self.subTest(factor=factor, logical=logical):
+                conn = Screen([self.MODE, (3, wire.i(factor))], logical)
+                self.check(conn, self.start(conn), logical or (3840 // factor, 2160 // factor), factor)
+
+    def test_a_scale_changed_later_is_followed(self):
+        conn = Screen([self.MODE, (3, wire.i(1))])
+        method = self.start(conn)
+        old = method.buffer
+        conn.handlers[4](3, wire.Reader(wire.i(2)))
+        method.show()
+        self.check(conn, method, (1920, 1080), 2)
+        self.assertTrue(conn.of(old, 0))
+        self.assertEqual(ints(conn.of(method.surface, 1)[-1])[0], method.buffer)
+
+
+class LongSessionTest(unittest.TestCase):
+    """The keyboard runs as long as the session."""
+
+    def setUp(self):
+        self.m = Method()
+        self.m.activate()
+
+    def test_the_keymap_of_a_field_already_left_is_closed(self):
+        self.m._on_method(1, wire.Reader(wire.u(CONTEXT)))
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.m.conn.fds.append(fd)
+        handler = self.m.conn.handlers.get(GRAB)
+        if handler:
+            handler(0, wire.Reader(wire.u(1) + wire.u(10)))
+        self.assertEqual(self.m.conn.fds, [])
+        self.assertRaises(OSError, os.fstat, fd)
+
+    def test_it_follows_a_change_of_language(self):
+        with mock.patch('modules.i18n.configured', return_value='es'):
+            self.m.open()
+        self.assertIn('ñ', [k.value for row in self.m.board.rows() for k in row])
 
 
 class WireTest(unittest.TestCase):

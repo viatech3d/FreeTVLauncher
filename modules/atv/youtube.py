@@ -28,6 +28,7 @@ from pathlib import Path
 from PyQt6.QtCore import QLocale, QObject, QTimer, pyqtSignal
 
 from modules.atv import services as _services  # noqa: F401  (IPv4-first resolver)
+from modules.atv.sources import save_image
 from modules.i18n import LANGUAGE, tr
 from modules.locale_info import lang_country
 
@@ -58,14 +59,22 @@ def _get(url, timeout=10, headers=None, data=None):
 
 
 # ====================================================================== account session
+def _written(path):
+    """When a file was last written; VacuumTube may delete it meanwhile."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
 def find_refresh_token():
     """Refresh token of the signed-in YouTube TV account, or None."""
     for d in SESSION_DIRS:
         base = Path(os.path.expanduser(d)) / 'Local Storage' / 'leveldb'
         if not base.is_dir():
             continue
-        files = sorted(base.glob('*.ldb'), key=lambda p: p.stat().st_mtime) + \
-            sorted(base.glob('*.log'), key=lambda p: p.stat().st_mtime)
+        files = sorted(base.glob('*.ldb'), key=_written) + \
+            sorted(base.glob('*.log'), key=_written)
         found = None
         for f in files:
             try:
@@ -174,19 +183,33 @@ def _continuation(o):
     return None
 
 
+def _videos(o):
+    """The videos in a part of an answer, without the tiles that are not as expected."""
+    vids = []
+    for tile in _iter(o, 'tileRenderer'):
+        try:
+            v = parse_tile(tile)
+        except (AttributeError, KeyError, TypeError):
+            continue
+        if v:
+            vids.append(v)
+    return vids
+
+
 def more_tiles(account, token, pages=3):
     """Follow a horizontal list continuation (the TV app loads rows lazily)."""
     vids = []
     for _ in range(pages):
         if not token:
             break
-        resp = account.browse(continuation=token)
-        cont = (resp or {}).get('continuationContents', {}).get('horizontalListContinuation', {})
-        for tile in _iter(cont.get('items', []), 'tileRenderer'):
-            v = parse_tile(tile)
-            if v:
-                vids.append(v)
-        token = _continuation(cont)
+        try:
+            resp = account.browse(continuation=token)
+            cont = (resp or {}).get('continuationContents', {}).get('horizontalListContinuation', {})
+            vids += _videos(cont.get('items', []))
+            token = _continuation(cont)
+        except Exception as e:          # what there is so far is still good
+            print(f'[youtube] continuation: {e}')
+            break
     return vids
 
 
@@ -200,11 +223,7 @@ def parse_shelves(resp, with_cont=False):
             title = _text(t)
             if title:
                 break
-        vids = []
-        for tile in _iter(shelf.get('content', {}), 'tileRenderer'):
-            v = parse_tile(tile)
-            if v:
-                vids.append(v)
+        vids = _videos(shelf.get('content'))
         if vids:
             if with_cont:
                 out.append((title or 'YouTube', vids,
@@ -219,7 +238,7 @@ def parse_tile(tile):
     we = cmd.get('watchEndpoint')
     if not we or not we.get('videoId'):
         return None
-    md = tile.get('metadata', {}).get('tileMetadataRenderer', {})
+    md = (tile.get('metadata') or {}).get('tileMetadataRenderer') or {}
     lines = []
     for line in md.get('lines', []):
         parts = [_text(i.get('lineItemRenderer', {}).get('text')) for i in line.get('lineRenderer', {}).get('items', [])]
@@ -228,7 +247,7 @@ def parse_tile(tile):
             lines.append(' · '.join(parts))
     duration = ''
     live = False
-    hdr = tile.get('header', {}).get('tileHeaderRenderer', {})
+    hdr = (tile.get('header') or {}).get('tileHeaderRenderer') or {}
     for ov in hdr.get('thumbnailOverlays', []):
         ts = ov.get('thumbnailOverlayTimeStatusRenderer')
         if ts:
@@ -242,7 +261,7 @@ def parse_tile(tile):
 # ====================================================================== RSS fallback
 def resolve_channel(text):
     """Channel id (UC...), channel URL or @handle -> {'id', 'name'} or None."""
-    text = (text or '').strip()
+    text = urllib.parse.unquote((text or '').strip())
     m = re.search(r'(UC[\w-]{22})', text)
     cid = m.group(1) if m else None
     if not cid:
@@ -255,7 +274,7 @@ def resolve_channel(text):
             handle = '@' + handle.replace(' ', '')
         for _ in range(3):
             try:
-                html = _get(f'https://www.youtube.com/{handle}', headers={'Cookie': 'SOCS=CAI'}).decode('utf-8', 'replace')
+                html = _get('https://www.youtube.com/' + urllib.parse.quote(handle, safe='@/'), headers={'Cookie': 'SOCS=CAI'}).decode('utf-8', 'replace')
                 m = re.search(r'"externalId":"(UC[\w-]{22})"', html) or \
                     re.search(r'youtube\.com/channel/(UC[\w-]{22})', html)
                 if m:
@@ -276,6 +295,7 @@ def resolve_channel(text):
 def time_ago(iso):
     try:
         dt = datetime.fromisoformat(iso.replace('Z', '+00:00'))
+        dt = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except Exception:
         return ''
     s = (datetime.now(timezone.utc) - dt).total_seconds()
@@ -303,12 +323,16 @@ def rss_videos(channels, per_channel=5):
             link = e.find('a:link', NS)
             if link is not None and '/shorts/' in link.get('href', ''):
                 continue
+            vid = e.findtext('yt:videoId', default='', namespaces=NS)
+            if not vid:
+                continue
             stats = e.find('media:group/media:community/media:statistics', NS)
             views = stats.get('views') if stats is not None else None
+            views = int(views) if views and views.isdecimal() else 0
             pub = e.findtext('a:published', default='', namespaces=NS)
-            meta = ' · '.join(x for x in (tr('{0} views').format(QLocale(LANGUAGE).toString(int(views))) if views else '',
+            meta = ' · '.join(x for x in (tr('{0} views').format(QLocale(LANGUAGE).toString(views)) if views else '',
                                           time_ago(pub)) if x)
-            vids.append({'id': e.findtext('yt:videoId', default='', namespaces=NS),
+            vids.append({'id': vid,
                          'title': e.findtext('a:title', default='', namespaces=NS),
                          'channel': e.findtext('a:author/a:name', default=ch.get('name', ''), namespaces=NS),
                          'meta': meta, 'duration': '', '_pub': pub})
@@ -320,6 +344,13 @@ def rss_videos(channels, per_channel=5):
 
 
 # ====================================================================== feed object
+def _valid(rows):
+    """Whether the rows of the cache are as this version writes them."""
+    return isinstance(rows, list) and all(
+        isinstance(r, dict) and isinstance(r.get('title'), str) and isinstance(r.get('videos'), list)
+        and all(isinstance(v, dict) and isinstance(v.get('id'), str) for v in r['videos']) for r in rows)
+
+
 class YouTubeFeed(QObject):
     updated = pyqtSignal()
     thumb_ready = pyqtSignal(str)
@@ -331,17 +362,21 @@ class YouTubeFeed(QObject):
         self.account = Account()
         self.cache_file = Path(config_dir) / 'youtube_cache.json'
         self.thumb_dir = Path(cache_dir) / 'youtube'
-        self.thumb_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.thumb_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            print(f'[youtube] pictures folder: {e}')
         self.rows = []              # [{'title', 'videos'}]
         self.source = None          # 'account' | 'channels' | None
         self.last_error = None
         self._busy = False
+        self._again = False         # asked while busy: something may have changed since
         self._fetched_at = 0
         try:
             data = json.loads(self.cache_file.read_text())
-            self.rows = data.get('rows', [])
-            self.source = data.get('source')
-            self._fetched_at = data.get('fetched_at', 0)
+            if _valid(data.get('rows')):
+                self._fetched_at = float(data.get('fetched_at', 0))
+                self.rows, self.source = data['rows'], data.get('source')
         except Exception:
             pass
         self.timer = QTimer(self)
@@ -352,7 +387,10 @@ class YouTubeFeed(QObject):
 
     def thumb_path(self, vid):
         p = self.thumb_dir / f'{vid}.jpg'
-        return str(p) if p.exists() and p.stat().st_size > 0 else None
+        try:
+            return str(p) if p.stat().st_size > 0 else None
+        except OSError:
+            return None
 
     def _download_thumb(self, vid):
         dst = self.thumb_dir / f'{vid}.jpg'
@@ -361,8 +399,7 @@ class YouTubeFeed(QObject):
         for name in ('hq720.jpg', 'maxresdefault.jpg', 'mqdefault.jpg'):
             try:
                 data = _get(f'https://i.ytimg.com/vi/{vid}/{name}', timeout=8)
-                if len(data) > 2000:
-                    dst.write_bytes(data)
+                if len(data) > 2000 and save_image(dst, data):
                     return True
             except Exception:
                 continue
@@ -374,6 +411,8 @@ class YouTubeFeed(QObject):
     def _thumbs(self):
         for row in list(self.rows):
             for v in row['videos']:
+                if self._again:
+                    return              # other rows are coming
                 if self._download_thumb(v['id']):
                     self.thumb_ready.emit(v['id'])
         self._prune_thumbs()
@@ -387,6 +426,7 @@ class YouTubeFeed(QObject):
 
     def refresh(self):
         if self._busy:
+            self._again = True
             return
         self._busy = True
         threading.Thread(target=self._work, daemon=True).start()
@@ -399,7 +439,9 @@ class YouTubeFeed(QObject):
                 self.updated.emit()
                 return
             rows, source = [], None
-            if cfg.get('use_account', True) and self.account.available():
+            chans = cfg.get('channels') or []
+            account = bool(cfg.get('use_account', True) and self.account.available())
+            if account:
                 try:
                     home = self.account.browse('FEwhat_to_watch')
                     shelves3 = parse_shelves(home, with_cont=True) if home else []
@@ -426,23 +468,27 @@ class YouTubeFeed(QObject):
                         for t, vs in shelves:
                             if not rec or vs is not rec[0][0]:
                                 rows.append({'title': t, 'videos': vs[:MAX_PER_ROW]})
-                    source = 'account' if rows else None
                 except Exception as e:
                     self.last_error = tr('YouTube account: {0}').format(e)
                     print(f"[youtube] account browse failed: {e}")
+                source = 'account' if rows else None
             if not rows:
-                chans = cfg.get('channels') or []
                 vids = rss_videos(chans)
                 if vids:
                     rows = [{'title': tr('New on YouTube'), 'videos': vids[:MAX_PER_ROW]}]
                     source = 'channels'
-            if rows or not self.rows:
+            # without an answer the old ones stay, unless what they came from was removed
+            wanted = {'account': account, 'channels': bool(chans)}.get(self.source, account or bool(chans))
+            if rows or not wanted or not self.rows:
                 self.rows, self.source = rows, source
-                self._fetched_at = time.time()
-                self.cache_file.write_text(json.dumps({'fetched_at': self._fetched_at, 'source': source,
-                                                       'rows': rows}, ensure_ascii=False))
-                if rows:
-                    self.last_error = None
+                if rows or not wanted:
+                    self._fetched_at = time.time()
+                    self.last_error = None if rows else tr('No data')
+                try:
+                    self.cache_file.write_text(json.dumps({'fetched_at': self._fetched_at, 'source': source,
+                                                           'rows': rows}, ensure_ascii=False))
+                except OSError as e:
+                    print(f'[youtube] cache: {e}')
             self.updated.emit()
             self._thumbs()
         except Exception as e:
@@ -450,3 +496,6 @@ class YouTubeFeed(QObject):
             print(f"[youtube] refresh error: {e}")
         finally:
             self._busy = False
+            if self._again:
+                self._again = False
+                self.refresh()

@@ -255,6 +255,7 @@ class ArtCache:
         path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
         p.fillPath(path, g)
         p.setPen(QColor('white'))
+        smallest = max(10, int(h * 0.07))       # the saved banner is large: 10 px there cannot be read on a card
         if ipm is not None and not ipm.isNull():
             isz = int(h * 0.5)
             ix = int(w * 0.08)
@@ -263,7 +264,7 @@ class ArtCache:
             avail = w - tx - int(w * 0.06)
             px = max(10, int(h * 0.17))
             p.setFont(theme.font(px, QFont.Weight.Bold))
-            while p.fontMetrics().horizontalAdvance(name) > avail and px > 10:
+            while p.fontMetrics().horizontalAdvance(name) > avail and px > smallest:
                 px -= 1
                 p.setFont(theme.font(px, QFont.Weight.Bold))
             text = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(avail))
@@ -272,10 +273,11 @@ class ArtCache:
             return out
         px = max(12, int(h * 0.2))
         p.setFont(theme.font(px, QFont.Weight.Bold))
-        while p.fontMetrics().horizontalAdvance(name) > w * 0.86 and px > 10:
+        while p.fontMetrics().horizontalAdvance(name) > w * 0.86 and px > smallest:
             px -= 1
             p.setFont(theme.font(px, QFont.Weight.Bold))
-        p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, name)
+        text = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(w * 0.92))
+        p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
         p.end()
         return out
 

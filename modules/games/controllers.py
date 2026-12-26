@@ -1,12 +1,24 @@
 """Controllers: which are plugged in, and the bindings each emulator needs to use them."""
+import struct
 from pathlib import Path
 
+BTN_LEFT = 0x110        # of a mouse, in the kernel's numbers
 _pads = None            # set by the launcher, which knows the names SDL gives
 
 
 def set_pads(names):
     global _pads
     _pads = list(names)
+
+
+def _is_mouse(device):
+    """Some mice with many buttons are listed as joysticks: they have the left button of a mouse."""
+    try:
+        words = (device / 'capabilities/key').read_text().split()[::-1]     # the lowest keys last
+        word, bit = divmod(BTN_LEFT, 8 * struct.calcsize('l'))
+        return word < len(words) and bool(int(words[word], 16) >> bit & 1)
+    except (OSError, ValueError):
+        return False
 
 
 def pads():
@@ -16,6 +28,8 @@ def pads():
     names = []
     for js in sorted(Path('/sys/class/input').glob('js[0-9]*'), key=lambda p: int(p.name[2:])):
         try:
+            if _is_mouse(js / 'device'):
+                continue
             names.append((js / 'device/name').read_text().strip())
         except OSError:
             pass

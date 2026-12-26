@@ -205,7 +205,8 @@ class CoverPicker(QWidget):
                 p.drawRoundedRect(r, s(14), s(14))
                 p.setPen(st.text_2)
                 p.setFont(font(s(22)))
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, tr('No image') if i in self.data else '…')
+                p.drawText(r.adjusted(s(12), 0, -s(12), 0), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                           tr('No image') if i in self.data else '…')
             name = self.results[i][0]
             title = identify.title_of(name)
             tags = name[name.find('('):] if '(' in name else ''

@@ -8,7 +8,7 @@ from urllib.parse import quote, urljoin
 
 import requests
 
-from modules.games import discs, identify
+from modules.games import discs, identify, paths
 
 SIDE_NAMES = ('cover', 'folder', 'boxart', 'front')
 IMAGES = ('.png', '.jpg', '.jpeg', '.webp')
@@ -119,16 +119,16 @@ class Covers:
                 return str(f)
         return None
 
-    def forget(self, game):
-        """Look for the cover again: drop the user's choice and the record of not finding one."""
-        key = self._key(game)
+    def _chosen(self, key):
+        """The cover the user picked: its file and when it was saved."""
+        found = {}
         for ext in IMAGES:
-            (self.dir / f'chosen_{key}{ext}').unlink(missing_ok=True)
-        if self._load_misses().pop(key, None):
+            f = self.dir / f'chosen_{key}{ext}'
             try:
-                self.misses_file.write_text(json.dumps(self._misses))
+                found[f] = f.stat().st_mtime_ns
             except OSError:
                 pass
+        return found
 
     # ------------------------------------------------------------------ the network
     def _load_misses(self):
@@ -148,12 +148,16 @@ class Covers:
                 self.misses_file.write_text(json.dumps(misses))
             except OSError:
                 pass
-        return time.time() - misses.get(key, 0) < RETRY_S
+        return 0 <= time.time() - misses.get(key, 0) < RETRY_S     # below 0, the clock was ahead that day
 
     @staticmethod
     def _get(url):
+        """The picture at an address, None when there is none. A server that cannot tell now
+        (too many requests, down, a page of the network instead) raises requests.HTTPError."""
         for _ in range(3):
             r = requests.get(url, timeout=15, headers=HEADERS)
+            if r.status_code == 429 or r.status_code >= 500 or r.content.lstrip()[:1] == b'<' and r.status_code == 200:
+                raise requests.HTTPError(f'{r.status_code} and no picture')
             if r.status_code != 200:
                 return None
             if _is_image(r.content):
@@ -229,32 +233,45 @@ class Covers:
         return urls + [base + quote(n) + '.png' for n in match[:3]]
 
     def fetch(self, game):
-        """Download the cover of one game. The path, or None when no source has it."""
+        """Download the cover of one game that has none. The path, or None when no source has
+        it. With `again` in the game a new one is looked for, and only once it is here does it
+        take the place of the one the user picked."""
         key = self._key(game)
-        if self._missed(key):
+        again = game.get('again')
+        if not again and (self._missed(key) or self.local(game)):
             return None
+        chosen = self._chosen(key) if again else {}
         urls = gametdb_urls(game)
+        trouble = False
         for step in range(2):
             for url in urls:
                 try:
                     data = self._get(url)
+                except requests.HTTPError:
+                    trouble = True          # another may have it
+                    continue
                 except requests.RequestException:
                     return None             # no network: try again later, do not remember it
                 if data:
-                    return self._save(key, data, url)
+                    file = self._save(key, data, url)
+                    now = self._chosen(key)
+                    for f in (f for f in chosen if now.get(f) == chosen[f]):    # not one picked meanwhile
+                        f.unlink(missing_ok=True)
+                    return file
             if step == 0:
                 try:
                     urls = self._libretro_urls(game)
                 except requests.RequestException:
                     return None
-        self._missed(key, remember=True)
+        if not trouble:
+            self._missed(key, remember=True)
         return None
 
     def _save(self, key, data, url):
         ext = '.jpg' if data[:3] == b'\xff\xd8\xff' else '.webp' if data[:4] == b'RIFF' else '.png'
         self.dir.mkdir(parents=True, exist_ok=True)
         dest = self.dir / f'{key}{ext}'
-        dest.write_bytes(data)
+        paths.write_whole(dest, data)
         return str(dest)
 
     def import_image(self, game, source):
@@ -265,5 +282,9 @@ class Covers:
         """Keep a picture the user picked; it wins over any other cover. Its path, or None."""
         if not _is_image(data):
             return None
-        self.forget(game)
-        return self._save(f'chosen_{self._key(game)}', data, '')
+        key = f'chosen_{self._key(game)}'
+        file = self._save(key, data, '')
+        for ext in IMAGES:                      # only now: a full disk leaves the one there was
+            if str(self.dir / f'{key}{ext}') != file:
+                (self.dir / f'{key}{ext}').unlink(missing_ok=True)
+        return file

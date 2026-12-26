@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 def run(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=True,
+    return subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=3, check=True,
                           env={**os.environ, 'LC_ALL': 'C'}).stdout
 
 

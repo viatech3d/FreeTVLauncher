@@ -50,10 +50,7 @@ def problem(path, emu_id):
 
 def _parts(path, suffix, emu_id):
     """A list of files: every one of them must be there."""
-    if suffix == '.m3u':
-        names = [line.strip() for line in discs.read_text(path).splitlines() if line.strip() and not line.startswith('#')]
-    else:
-        names = discs.names(path)
+    names = discs.names(path)
     if not names:
         return ('Damaged or unsupported file', None)
     for name in names:

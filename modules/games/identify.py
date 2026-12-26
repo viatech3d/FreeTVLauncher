@@ -42,9 +42,9 @@ def sniff(path):
             parts = (discs.find(path, name) for name in discs.names(path)[:3])
             return next((info for info in (sniff(f) for f in parts if f and f.suffix.lower() not in discs.SHEETS) if info), {})
         if suffix == '.m3u':
-            first = next((line.strip() for line in path.read_text(errors='replace').splitlines()
-                          if line.strip() and not line.startswith('#')), '')
-            return sniff(path.parent / first) if first and not first.lower().endswith('.m3u') else {}
+            first = next(iter(discs.names(path)), '')
+            disc = discs.find(path, first) if first and not first.lower().endswith('.m3u') else None
+            return sniff(disc) if disc else {}
         if suffix in _NINTENDO:
             with open(path, 'rb') as f:
                 info = _nintendo(_NINTENDO[suffix](f))
@@ -69,8 +69,11 @@ def _nintendo(head):
     gc, wii = struct.unpack('>I', head[0x1C:0x20])[0], struct.unpack('>I', head[0x18:0x1C])[0]
     if gc != GC_MAGIC and wii != WII_MAGIC:
         return {}
-    return {'platform': 'gc' if gc == GC_MAGIC else 'wii', 'id': head[:6].decode('ascii', 'replace'),
-            'name': head[0x20:0x60].split(b'\0')[0].decode('latin-1').strip()}
+    # the code names files of ours: a disc made at home may have anything there
+    code = head[:6].decode('ascii') if re.fullmatch(rb'[A-Za-z0-9]{6}', head[:6]) else ''
+    name = head[0x20:0x60].split(b'\0')[0]
+    return {'platform': 'gc' if gc == GC_MAGIC else 'wii', 'id': code,
+            'name': (name.decode('cp932', 'ignore') if code[3:4] == 'J' else name.decode('latin-1')).strip()}
 
 
 def _dreamcast(head):

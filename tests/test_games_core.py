@@ -7,6 +7,8 @@ from unittest import mock
 import zipfile
 from pathlib import Path
 
+import requests
+
 from modules.games.covers import Covers, rank
 from modules.games import bios, check, controllers, detect, health, identify, inifile, library, launch
 from modules.games.emulators import EMULATORS
@@ -455,8 +457,44 @@ class HotkeyTest(unittest.TestCase):
             self.assertEqual(covers.local(game), file)
             self.assertIsNone(covers.choose(game, b'not a picture'))
             self.assertEqual(covers.local(game), file)
-            covers.forget(game)
+            covers._index['Nintendo - Nintendo 64'] = []
+            again = dict(game, again=True)
+            with mock.patch('modules.games.covers.requests.get', side_effect=requests.ConnectionError):
+                self.assertIsNone(covers.fetch(again))
+            self.assertEqual(covers.local(game), file)          # no network: it stays
+            covers._missed(covers._key(game), remember=True)    # looked for all the same
+            with mock.patch.object(Covers, '_get', return_value=b'\x89PNG\r\n\x1a\n new'):
+                self.assertTrue(covers.fetch(again))
             self.assertEqual(covers.local(game), str(rom.with_suffix('.png')))
+
+    def test_cover_picked_while_another_is_looked_for_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            covers = Covers(tmp)
+            covers._index['Nintendo - Nintendo 64'] = []
+            game = {'emu': 'rmg', 'raw': 'Game', 'path': str(Path(tmp) / 'Game.z64')}
+            file = Path(covers.choose(game, b'\x89PNG\r\n\x1a\n first'))
+            os.utime(file, (1, 1))
+
+            def get(url):
+                covers.choose(game, b'\x89PNG\r\n\x1a\n second')
+                return b'\x89PNG\r\n\x1a\n found'
+            with mock.patch.object(Covers, '_get', side_effect=get):
+                covers.fetch(dict(game, again=True))
+            self.assertEqual(covers.local(game), str(file))
+            self.assertTrue(file.read_bytes().endswith(b'second'))
+
+    def test_a_mouse_is_no_controller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for js, name, keys in (('js0', 'Gaming Mouse', 'ffffffff0000 0 0 0 0'),
+                                   ('js1', 'Gamepad', '7cdb000000000000 0 0 0 0'), ('js2', 'Unknown', None)):
+                device = Path(tmp) / js / 'device'
+                (device / 'capabilities').mkdir(parents=True)
+                (device / 'name').write_text(name + '\n')
+                if keys:
+                    (device / 'capabilities/key').write_text(keys + '\n')
+            with mock.patch.object(controllers, '_pads', None), \
+                    mock.patch.object(controllers, 'Path', lambda _: Path(tmp)):
+                self.assertEqual(controllers.pads(), ['Gamepad', 'Unknown'])
 
     def test_cover_that_names_another_file(self):
         png = b'\x89PNG\r\n\x1a\n data'
@@ -497,6 +535,10 @@ class BrokenGameTest(unittest.TestCase):
         for name, emu in (('b.iso', 'dolphin'), ('c.iso', 'pcsx2'), ('b.z64', 'rmg'), ('b.chd', 'flycast')):
             self.assertIsNotNone(check.problem(self.file(name, bytes(0x9400)), emu), name)
         self.assertIsNotNone(check.problem(self.file('empty.cdi', b''), 'flycast'))
+
+    def test_a_list_of_discs_full_of_zeros_is_damaged(self):
+        self.assertEqual(check.problem(self.file('g.m3u', bytes(64)), 'duckstation'),
+                         ('Damaged or unsupported file', None))
 
     def test_a_cue_needs_every_file_it_names(self):
         cue = self.file('g.cue', b'FILE "g (Track 1).bin" BINARY\r\n  TRACK 01 MODE2/2352\r\n')

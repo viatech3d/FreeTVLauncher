@@ -35,15 +35,40 @@ BIN="$HOME/.local/bin"
 # An existing kiosk is updated too
 [ ! -e "$CONFIG/systemd/user/freetvlauncher.service" ] || KIOSK=1
 
+# One at a time: the launcher may be updating itself. The lock is on the folder; who
+# starts this with it taken already passes its file descriptor. Kept in 9.
+if [ -n "${FREETVLAUNCHER_LOCK:-}" ]; then
+    if [ "$FREETVLAUNCHER_LOCK" != 9 ]; then
+        exec 9<&"$FREETVLAUNCHER_LOCK" {FREETVLAUNCHER_LOCK}<&-
+    fi
+else
+    exec 9<"$APPDIR"
+    flock -n 9 || fail "another installation or update is running"
+    bash "$APPDIR/scripts/recover-update.sh" undo
+fi
+unset FREETVLAUNCHER_LOCK
+
+# in_unit <template> <value>: the value for a sed replacement; % is special in a systemd unit
+in_unit() {
+    local value="$2"
+    [[ $1 != *.service ]] || value="${value//%/%%}"
+    printf '%s' "$value" | sed 's/[\\&|]/\\&/g'
+}
+
 # render <template> <destination>
 render() {
-    sed -e "s|@APPDIR@|$APPDIR|g" -e "s|@USER@|$(id -un)|g" \
-        -e "s|@UID@|$(id -u)|g" -e "s|@HOME@|$HOME|g" "$1" > "$2"
+    sed -e "s|@APPDIR@|$(in_unit "$1" "$APPDIR")|g" -e "s|@USER@|$(id -un)|g" \
+        -e "s|@UID@|$(id -u)|g" -e "s|@HOME@|$(in_unit "$1" "$HOME")|g" "$1" > "$2"
 }
+
+# quote <text>: in single quotes, for another shell
+quote() { printf '%s' "$1" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/"; }
 
 install_packages() {
     if command -v apt-get >/dev/null; then
-        sudo apt-get update && sudo apt-get install -y "$@"
+        # one broken repository must not keep the rest from installing
+        sudo apt-get update || echo "Warning: could not update the package lists"
+        sudo apt-get install -y "$@"
     elif command -v dnf >/dev/null; then
         sudo dnf install -y "$@"
     elif command -v pacman >/dev/null; then
@@ -102,7 +127,8 @@ fi
 echo "Flatpak"
 command -v flatpak >/dev/null || install_packages flatpak || true
 if command -v flatpak >/dev/null; then
-    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo ||
+    # 9<&-: what it leaves running must not keep the lock
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 9<&- ||
         echo "Warning: could not add Flathub"
 else
     echo "Warning: flatpak missing, no store"
@@ -147,7 +173,9 @@ if [ "$KIOSK" -eq 1 ]; then
 fi
 
 echo "Update scripts"
-bash "$APPDIR/scripts/run-updates.sh" user
+bash "$APPDIR/scripts/run-updates.sh" user 9<&-
+# Everything in place: an update cut from here on is not undone
+bash "$APPDIR/scripts/recover-update.sh" 'done'
 
 if [ "$SYSTEM" -eq 1 ]; then
     echo "System services"
@@ -157,7 +185,7 @@ if [ "$SYSTEM" -eq 1 ]; then
     echo "set -e" > "$TMP/root.sh"
     for unit in freetvlauncher-remote-home.service freetvlauncher-system-update.service; do
         render "$SYS/systemd/system/$unit" "$TMP/$unit"
-        echo "install -m 644 '$TMP/$unit' /etc/systemd/system/$unit" >> "$TMP/root.sh"
+        echo "install -m 644 $(quote "$TMP/$unit") /etc/systemd/system/$unit" >> "$TMP/root.sh"
     done
     rules=50-freetvlauncher-system-update.rules
     render "$SYS/polkit/$rules" "$TMP/$rules"
@@ -168,10 +196,11 @@ if [ "$SYSTEM" -eq 1 ]; then
     btwake=62-freetvlauncher-bluetooth-wake.rules
     install -m 644 "$SYS/udev/$btwake" "$TMP/$btwake"
     cat >> "$TMP/root.sh" <<ROOT
-install -m 644 '$TMP/$rules' /etc/polkit-1/rules.d/$rules
-install -m 644 '$TMP/$uinput' /etc/udev/rules.d/$uinput
-install -m 644 '$TMP/$gamepad' /etc/udev/rules.d/$gamepad
-install -m 644 '$TMP/$btwake' /etc/udev/rules.d/$btwake
+mkdir -p /etc/polkit-1/rules.d /etc/udev/rules.d /etc/modules-load.d
+install -m 644 $(quote "$TMP/$rules") /etc/polkit-1/rules.d/$rules
+install -m 644 $(quote "$TMP/$uinput") /etc/udev/rules.d/$uinput
+install -m 644 $(quote "$TMP/$gamepad") /etc/udev/rules.d/$gamepad
+install -m 644 $(quote "$TMP/$btwake") /etc/udev/rules.d/$btwake
 echo uinput > /etc/modules-load.d/freetvlauncher.conf
 modprobe uinput || true
 udevadm control --reload
@@ -185,7 +214,7 @@ ROOT
     root_updates="$(bash "$APPDIR/scripts/run-updates.sh" pending-system)"
     for name in $root_updates; do
         install -m 755 "$SYS/updates/$name" "$TMP/$name"
-        echo "APPDIR='$APPDIR' TARGET_USER='$(id -un)' TARGET_HOME='$HOME' bash '$TMP/$name'" >> "$TMP/root.sh"
+        echo "APPDIR=$(quote "$APPDIR") TARGET_USER='$(id -un)' TARGET_HOME=$(quote "$HOME") bash $(quote "$TMP/$name")" >> "$TMP/root.sh"
     done
     # From a terminal sudo asks; from the app, the desktop's password dialog
     if [ -t 0 ]; then

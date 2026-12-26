@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 import FreeTVLauncher as main
 from FreeTVLauncher import FreeTVLauncher as Launcher
-from modules.atv import cast_settings, theme
+from modules.atv import cast_settings, system_settings, theme
 from modules.cast import dlna, firewall
 from modules.cast.player import Player
 
@@ -155,6 +155,9 @@ class SettingsTest(unittest.TestCase):
         self.L.parental_control.is_enabled = False
         patch = mock.patch.object(firewall, 'on', return_value=False)
         self.firewall = patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(system_settings, '_bg', lambda work, done: done(work()))
+        patch.start()
         self.addCleanup(patch.stop)
 
     def items(self):

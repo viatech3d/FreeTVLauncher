@@ -54,8 +54,7 @@ def scan(emu, paths, known=None):
         suffix = f.suffix.lower()
         try:
             if suffix == '.m3u':
-                lines = f.read_text(errors='replace').splitlines()
-                hidden |= {os.path.realpath(f.parent / l.strip()) for l in lines if l.strip() and not l.startswith('#')}
+                hidden |= {os.path.realpath(disc) for disc in (discs.find(f, name) for name in discs.names(f)) if disc}
         except OSError:
             pass
     out = []
@@ -77,7 +76,7 @@ def scan(emu, paths, known=None):
         if f.suffix.lower() in emu.sure_extensions and not info.get('platform'):
             continue
         stem = discs.track(f)[0]
-        if stem.lower() in ('', 'game', 'disc1', 'disc', 'default'):
+        if stem.lower() in discs.NO_NAME:
             stem = f.parent.name
         title = identify.title_of(info['name']) if info.get('name') else identify.title_of(stem)
         out.append({'emu': emu.id, 'path': str(f), 'title': title, 'raw': stem,
@@ -99,13 +98,18 @@ class Library:
         self.games = []
         self.busy = False
         self._known = {}
+        self._waiting = []          # refreshes asked for during a scan
         self._lock = threading.Lock()
 
     def refresh(self, done=None, before=None):
-        """Scan in the background. `before` runs first, in that thread; its result goes to `done`."""
-        if self.busy:
-            return
-        self.busy = True
+        """Scan in the background. `before` runs first, in that thread; its result goes to `done`.
+        Asked for during a scan, which may have missed what changed, it comes after it."""
+        with self._lock:
+            if self.busy:
+                if (done, before) not in self._waiting:
+                    self._waiting.append((done, before))
+                return
+            self.busy = True
 
         def work():
             result = None
@@ -121,7 +125,11 @@ class Library:
             except Exception as e:
                 print(f'[games] scan error: {e}')
             finally:
-                self.busy = False
+                with self._lock:
+                    self.busy = False
+                    again = self._waiting.pop(0) if self._waiting else None
+                if again:
+                    self.refresh(*again)
                 if done:
                     done(result) if before else done()
         threading.Thread(target=work, daemon=True).start()

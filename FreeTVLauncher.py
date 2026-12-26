@@ -22,7 +22,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget
 from PyQt6.QtCore import Qt, QTimer, QEvent, QObject, QThread, pyqtSignal, QProcess
-from PyQt6.QtGui import QIcon, QKeyEvent, QPalette, QCursor
+from PyQt6.QtGui import QIcon, QImage, QKeyEvent, QPalette, QCursor
 import psutil
 
 if getattr(sys, 'frozen', False):
@@ -57,6 +57,7 @@ from modules.sounds import Sounds
 from modules.keys import KeyMap
 from modules.background_manager import BackgroundManager
 from modules.video import VideoWallpaper
+from modules.weather import Weather
 from modules.covers import CoverSource
 from modules.parental import ParentalControl
 from modules.system_osd import ShellOsdSwitch, VolumeOsdSwitch
@@ -82,9 +83,9 @@ from modules.atv import installed_apps, single_instance
 from modules.atv.system_settings import Updates, SelfUpdate, Bluetooth, _bg
 from modules.atv import settings as atv_settings
 from modules.atv.store_screen import StoreScreen
-from modules.atv.games import GamesScreen, GameMenu
+from modules.atv.games import BACK_KEYS, GamesScreen, GameMenu
 from modules.atv import games_settings
-from modules.atv import notifications, system_settings
+from modules.atv import notifications, system_settings, weather_settings
 from modules import remote_wake
 from modules.atv.games_workers import MainCall, CoverWorker as GameCoverWorker, BiosWorker
 
@@ -121,6 +122,8 @@ CAST_STARTING_S = 8         # YouTube just opened: not ready yet for another vid
 CAST_VOLUME_MS = 100
 CAST_RETRY_MS = 15000       # its port is taken by another program
 CLOSE_GRACE_MS = 5000       # for a closed app to save before it is killed
+CLOSING_TICK_MS = 100
+WAIT_TOAST_MS = 20000       # "Loading…" while a game waits to open; it goes away with the wait
 
 CATEGORY_LABELS = {
     'Media': tr('Media'), 'Games': tr('Games'), 'Programs': tr('Programs'), 'Other': tr('Other'),
@@ -184,9 +187,13 @@ class KeyRemapFilter(QObject):
 
 class FreeTVLauncher(QMainWindow):
     state_failed = pyqtSignal(int)          # the game, by its pid, whose state was not saved
+    save_failed = pyqtSignal()              # the settings, after having been saved well
 
     def __init__(self):
         super().__init__()
+        self._save_failing = self._leaving = False
+        # queued: from any thread, and told once the interface is ready
+        self.save_failed.connect(self._tell_save_failed, Qt.ConnectionType.QueuedConnection)
         theme.load_fonts()
         screen = QApplication.primaryScreen().geometry()
         self.s = theme.Scale(screen.width(), screen.height())
@@ -215,12 +222,18 @@ class FreeTVLauncher(QMainWindow):
         self.front = None                  # pid of the app on screen or last used
         self._key_thread, self._save_stop = None, threading.Event()     # saving or loading a state
         self.frozen = {}                   # pid -> processes stopped in the background
+        self.closing = {}                  # pid -> game closed that may still be writing
+        self._after_closing = None         # what opens the game that waits for them, or for its states
+        self._copying = False              # save states from before, in a thread
         self._freeze_later = False         # apps to stop once the launcher is in front
         self._thaw_leftovers()
         self.adopted = set()               # opened before a restart of the launcher
         self.process_check_timer = None
         self.focus_check_timer = None
         self.cover_worker = None
+        self._covers_waiting = []          # (names, silent) asked for while others download
+        self._volume_orders = []           # steps, None = mute
+        self._volume_busy = False
         self.sleep_deadline = None
         self.locked = False
         self._saver_app = None             # the app the screensaver covered
@@ -264,8 +277,11 @@ class FreeTVLauncher(QMainWindow):
         self._cast_volume_wait.timeout.connect(
             lambda: _bg(lambda: Volume.set(self._cast_level), lambda _: self._cast_volume()))
 
+        self.weather = Weather(self, lambda: self.config_data, CACHE_DIR)
+
         self._adopt_apps()
         self.init_ui()
+        self.weather.changed.connect(lambda: weather_settings.changed(self))
         self.background_manager.initialize()
         self.background_manager.on_change = lambda: self.home.update()
 
@@ -381,6 +397,7 @@ class FreeTVLauncher(QMainWindow):
         self.game_watch = {}                 # pid -> whether it is starting well
         self.games = GamesScreen(self, self.s, self.art, self.gstore, self.glib, self.gcovers)
         self.games.closed.connect(self._refocus_home)
+        self.games.closed.connect(self._forget_next)
         self.games.play.connect(self.play_game)
         self.games.prompt.chosen.connect(self.play_game)
         self.games.prompt.go_back.connect(self._back_to_game)
@@ -432,6 +449,8 @@ class FreeTVLauncher(QMainWindow):
             self.panel.setFocus()
         elif self.player.isVisible():
             self.player.setFocus()
+        elif self.search.isVisible():
+            self.search.setFocus()
         elif self.store.isVisible():
             self.store.setFocus()
         elif self.games.isVisible():
@@ -578,9 +597,14 @@ class FreeTVLauncher(QMainWindow):
                     raise ValueError('not an object')
             except (OSError, ValueError) as e:
                 print(f"Config load error: {e}")
-                shutil.copy(self.config_file, f'{self.config_file}.corrupt')
+                try:
+                    shutil.copy(self.config_file, f'{self.config_file}.corrupt')
+                except OSError as e:            # a full disk is no reason not to start
+                    print(f"Config copy error: {e}")
                 data = {}
-        data.setdefault('apps', [])
+        for key, kind in (('apps', dict), ('recents', str)):
+            saved = data.get(key)
+            data[key] = [v for v in saved if isinstance(v, kind)] if isinstance(saved, list) else []
         return data
 
     def _move_desktop_tile(self):
@@ -622,9 +646,27 @@ class FreeTVLauncher(QMainWindow):
             pass
         self.config_data = data
         tmp = Path(str(self.config_file) + '.tmp')
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, self.config_file)
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())    # before the rename: a power cut could leave it empty
+            os.replace(tmp, self.config_file)
+            self._save_failing = False
+        # a full disk, or something that cannot be written: what was being done goes on
+        except (OSError, ValueError, TypeError, RuntimeError) as e:
+            print(f"Config save error: {e}")
+            if not self._save_failing:      # told once, until it is saved well again
+                self._save_failing = True
+                self.save_failed.emit()
+
+    def _tell_save_failed(self):
+        if self._leaving or self.session_ending or not self._save_failing:
+            return
+        if getattr(self, 'toast_widget', None) is None:     # still starting
+            QTimer.singleShot(500, self._tell_save_failed)
+            return
+        self.toast(tr('Could not save the settings. Check the disk space'), 'info', 5000)
 
     def set_option(self, key, value):
         self.config_data[key] = value
@@ -657,6 +699,8 @@ class FreeTVLauncher(QMainWindow):
                 self.wake_from_ambient()
                 return True
             self.note_activity()
+            if t == QEvent.Type.KeyPress and ev.key() in BACK_KEYS and not ev.isAutoRepeat():
+                self._forget_next()             # on any screen
             # volume keys work on every screen of the launcher
             if t == QEvent.Type.KeyPress and ev.key() in VOLUME_KEYS and self.isActiveWindow():
                 self.change_volume(VOLUME_KEYS[ev.key()], mute=ev.key() == Qt.Key.Key_VolumeMute)
@@ -699,8 +743,20 @@ class FreeTVLauncher(QMainWindow):
         self.home.set_ambient(True)
         self.home.setFocus()
 
+    def _screens_up(self):
+        return {s for s in (self.panel, self.search, self.store, self.games, self.player) if s.isVisible()}
+
     def start_ambient_now(self):
-        QTimer.singleShot(400, lambda: self._enter_ambient(force=True))
+        before = self._screens_up()         # the games may stay behind the game it covers
+
+        def enter():
+            if (not self.inputs_enabled or self.desktop_open or self.locked or self.home.menu
+                    or self._screens_up() - before):
+                self._saver_app = None      # the user went on to something else meanwhile
+                self.note_activity()
+                return
+            self._enter_ambient(force=True)
+        QTimer.singleShot(400, enter)
 
     def wake_from_ambient(self):
         self.home.set_ambient(False)
@@ -837,6 +893,7 @@ class FreeTVLauncher(QMainWindow):
 
     def _start_cover_worker(self, names, silent=True):
         if self.cover_worker and self.cover_worker.isRunning():
+            self._covers_waiting.append((names, silent))
             return
         self.cover_worker = CoverWorker(self.covers, names)
 
@@ -861,6 +918,8 @@ class FreeTVLauncher(QMainWindow):
         self.cover_worker.cover_ready.connect(ready)
         self.cover_worker.cover_missing.connect(missing)
         self.cover_worker.done.connect(done)
+        self.cover_worker.finished.connect(
+            lambda: self._covers_waiting and self._start_cover_worker(*self._covers_waiting.pop(0)))
         self.cover_worker.start()
 
     # ================================================================== launching
@@ -998,17 +1057,21 @@ class FreeTVLauncher(QMainWindow):
             self.games.set_games(self.glib.snapshot())
             if added is not None:
                 self.toast(tr('{0} folders added').format(added) if added else tr('No games found'), 'search', 3500)
-            self.fetch_game_covers()
+            self.fetch_game_covers(silent=True)
             self._ensure_games_tile()
         self.main_call(go)
 
-    def fetch_game_covers(self, games=None, force=False):
-        games = games if games is not None else [g for g in self.glib.snapshot() if not self.gcovers.local(g)]
-        if not games or getattr(self, '_cover_job', None) and self._cover_job.isRunning():
+    def fetch_game_covers(self, games=None, force=False, silent=False):
+        """Download the covers that are missing; with `force`, another one for each game."""
+        games = games if games is not None else self.glib.snapshot()
+        if not games:
+            return
+        if getattr(self, '_cover_job', None) and self._cover_job.isRunning():
+            if not silent:
+                self.toast(tr('A download is already in progress…'), 'download', 4000)
             return
         if force:
-            for g in games:
-                self.gcovers.forget(g)
+            games = [dict(g, again=True) for g in games]
         self._cover_job = GameCoverWorker(self.gcovers, games)
         self._cover_job.got.connect(self.games.cover_ready)
         self._cover_job.start()
@@ -1030,12 +1093,24 @@ class FreeTVLauncher(QMainWindow):
         self.panel.open(TextInput(tr('Cover name'), text, on_done=done))
 
     def set_chosen_cover(self, game, data):
-        self._cover_set(game, self.gcovers.choose(game, data))
+        self._cover_set(game, data)
 
     def set_game_cover(self, game, path):
-        self._cover_set(game, self.gcovers.import_image(game, path))
+        try:
+            data = Path(path).read_bytes()
+        except OSError as e:
+            print(f'[games] cover: {e}')
+            self.toast(tr('Could not open {0}').format(Path(path).name), 'image')
+            return
+        self._cover_set(game, data)
 
-    def _cover_set(self, game, file):
+    def _cover_set(self, game, data):
+        try:                            # decoded first: a cut file would replace the cover there was
+            file = None if QImage.fromData(data).isNull() else self.gcovers.choose(game, data)
+        except OSError as e:
+            print(f'[games] cover: {e}')
+            self.toast(tr('Could not save the cover'), 'image')
+            return
         self.toast(tr('Cover set') if file else tr('Not an image'), 'image')
         if file:
             self.games.cover_ready(game['path'], file)
@@ -1081,12 +1156,12 @@ class FreeTVLauncher(QMainWindow):
     def fetch_bios(self, emu, url, then=None):
         """Download the BIOS of `emu` from the address the user gave."""
         if getattr(self, '_bios_job', None):
+            self.toast(tr('A download is already in progress…'), 'download', 4000)
             return
         self.toast(tr('Downloading BIOS…'), 'download', 4000)
         job = self._bios_job = BiosWorker(self.gstore, emu, url)
 
         def done(names):
-            self._bios_job = None
             if names:
                 self.forget_notice(f'bios-{emu.id}')
                 self.toast(tr('BIOS ready'), 'key', 4000)
@@ -1095,11 +1170,14 @@ class FreeTVLauncher(QMainWindow):
             if names and then:
                 then()
         job.done.connect(done)
+        # not in `done`: the thread is still ending there, and dropping it then aborts the launcher
+        job.finished.connect(lambda: setattr(self, '_bios_job', None))
         job.start()
 
     def play_game(self, game, state='ask'):
         """Start a game from the games screen, on a saved state (slot, file, time) or fresh
         with None. A game that has states asks first, and so does another one still open."""
+        self._forget_next()
         place = {'tab': self.games.tab, 'path': game['path']}
         pid = next((p for p, a in self.running.items() if (a.get('game') or {}).get('path') == game['path']), None)
         if pid:                                              # open already: back to it
@@ -1118,6 +1196,9 @@ class FreeTVLauncher(QMainWindow):
                 self.games.prompt.open(game, state, game_states.picture(self.gstore.home, game, *state[:2]))
                 return
         try:
+            if GAME_EMULATORS[game['emu']].states_to_copy(self.gstore.home, game['path']):
+                self._copy_states(game, lambda: self.play_game(game, state))
+                return
             if state:
                 self.gstore.set_slot(game['path'], state[0])
             entry = game_launch.entry(game, self.gstore, cover, state and state[:2])
@@ -1138,8 +1219,56 @@ class FreeTVLauncher(QMainWindow):
         for app in list(self.running.values()):              # one game at a time
             if app.get('game') and app.get('path') != entry['path']:
                 self.close_app(app, silent=True)
+        if self.closing:            # it may write its settings on its way out: ours are written again then
+            self._wait_to_open(lambda: self.play_game(game, state))
+            return
         self.gstore.started(game['path'])
         self.launch_entry(entry)
+
+    # A game may wait for the one before to end, or for its save states. Whatever else the
+    # user does meanwhile (another game, Home, Back) means it is not wanted any more.
+    def _wait_to_open(self, then):
+        self._after_closing = then
+        self.toast(tr('Loading…'), 'play', WAIT_TOAST_MS)
+
+    def _forget_next(self):
+        if self._after_closing is None:
+            return
+        self._after_closing = None
+        if self.toast_widget.text == tr('Loading…'):
+            self.toast_widget.hide()
+
+    def _open_next(self):
+        then = self._after_closing
+        self._forget_next()
+        if then and self.inputs_enabled and not self.desktop_open:
+            then()
+
+    def _copy_states(self, game, then):
+        """Give a game its save states from before: several MB each, too slow for the interface's thread."""
+        self._wait_to_open(then)
+        if self._copying:               # those of another, or of this one before: it looks again after them
+            return
+        self._copying = True
+        emu = GAME_EMULATORS[game['emu']]
+
+        def copy():
+            failed = False
+            try:
+                emu.own_states(self.gstore.home, game['path'])
+            except Exception as e:
+                print(f'[games] save states from before: {e}')
+                failed = True
+            self.main_call(lambda: done(failed))
+
+        def done(failed):
+            self._copying = False
+            if failed and self._after_closing is then:
+                self._forget_next()
+                self.toast(tr('Could not set up {0}').format(emu.name), 'info', 5000)
+            else:
+                self._open_next()
+        self.run_in_thread(copy)
 
     def _back_to_game(self, path):
         pid = next((p for p, a in self.running.items() if (a.get('game') or {}).get('path') == path), None)
@@ -1181,10 +1310,10 @@ class FreeTVLauncher(QMainWindow):
         self.game_menu.hide()
         if not app:
             return
-        self._thaw(pid)
-        if action == 'quit':
+        if action == 'quit':            # still stopped
             self.close_app()
             return
+        self._thaw(pid)
         app_window.raise_app(running.process_ids(pid, app), running.window_names(app))
         if action in ('save', 'load'):         # once the game has the focus again
             emu = game_match.emulator_of(app)
@@ -1278,6 +1407,10 @@ class FreeTVLauncher(QMainWindow):
         """Launch any {'name', 'path'} entry and track it until it exits. `note` is
         shown under its name while it opens."""
         if not self.inputs_enabled:
+            return
+        self._forget_next()
+        if self.closing and game_match.emulator_of(app):        # the emulator of a game still closing
+            self._wait_to_open(lambda: self.launch_entry(app, extra_command, note))
             return
         if not extra_command:
             # already open, maybe from outside the list
@@ -1469,7 +1602,7 @@ class FreeTVLauncher(QMainWindow):
                 self.focus_check_timer.stop()
         if not self.running:
             # a moment later, so the closing window is not animated either
-            QTimer.singleShot(800, lambda: not self.running and app_window.stop())
+            QTimer.singleShot(800, self._stop_app_window)
             if self.process_check_timer:
                 self.process_check_timer.stop()
                 self.process_check_timer = None
@@ -1515,6 +1648,7 @@ class FreeTVLauncher(QMainWindow):
         pid = pid or self.front or next(reversed(self.running), None)
         if not self.inputs_enabled or pid not in self.running:
             return
+        self._forget_next()
         app = self.running[pid]
         self.front = pid
         self._saver_app = None
@@ -1637,6 +1771,7 @@ class FreeTVLauncher(QMainWindow):
         # first: closing apps and screens must not ask for the focus again, a
         # request that would arrive later and bring the window back
         self.desktop_open = True
+        self._forget_next()
         self._desktop_since = time.monotonic()
         self.disable_inputs()
         self.close_all_apps()
@@ -1680,17 +1815,20 @@ class FreeTVLauncher(QMainWindow):
             return
         app = self.running[pid]
         on_screen = pid == self.front and not self.inputs_enabled and not self.desktop_open
+        stopped = []
         if app.get('game'):
             self._finish_saving()
-        self._thaw(pid)                 # a frozen app cannot close itself
-        try:
-            if app.get('game'):         # a game gets no last frames: its window would flash white
-                running.kill(pid, app)
-            else:
+            # stopped until the launcher covers it: its window would flash white
+            stopped = self.frozen.pop(pid, None) or running.freeze(pid, app)
+        else:
+            self._thaw(pid)             # a frozen app cannot close itself
+            try:
                 QTimer.singleShot(CLOSE_GRACE_MS, running.terminate(pid, app))
-        except Exception as e:
-            print(f"close app: {e}")
+            except Exception as e:
+                print(f"close app: {e}")
         self._forget_app(pid)
+        if stopped:
+            self._end_game(pid, app, stopped, wait=on_screen or self.desktop_open)
         if on_screen:
             if app.get('game'):
                 self._show_games_again()
@@ -1699,6 +1837,42 @@ class FreeTVLauncher(QMainWindow):
         if not silent:
             text = tr('{0} was closed') if app.get('game') else tr('{0} closed')
             self.toast(text.format(app.get('name')), 'close')
+
+    # A game is asked to end, for it may write its memory cards only then, and the
+    # next one waits for it: they share their settings.
+    def _end_game(self, pid, app, stopped, wait):
+        if not self.closing:
+            QTimer.singleShot(CLOSING_TICK_MS, self._check_closing)
+        self.closing[pid] = running.Closing(pid, app, stopped, CLOSE_GRACE_MS / 1000)
+        self.frozen[pid] = stopped
+        if wait:
+            self._write_frozen()
+        else:
+            self._ask_to_end(pid)
+
+    def _ask_to_end(self, pid):
+        self.closing[pid].ask()
+        self.frozen.pop(pid, None)
+        self._write_frozen()
+
+    def _check_closing(self):
+        covered = self.isActiveWindow() and not self.isMinimized()
+        for pid, closing in list(self.closing.items()):
+            if closing.asked is None and (covered and closing.covered or closing.covered_by_now()):
+                self._ask_to_end(pid)
+            closing.covered = covered       # since the last time: it has been drawn by now
+            if closing.over():
+                del self.closing[pid]
+        if self.closing:
+            QTimer.singleShot(CLOSING_TICK_MS, self._check_closing)
+            return
+        if not self.running:
+            QTimer.singleShot(800, self._stop_app_window)
+        self._open_next()
+
+    def _stop_app_window(self):
+        if not self.running and not self.closing:
+            app_window.stop()
 
     def close_all_apps(self):
         for app in list(self.running.values()):
@@ -1745,7 +1919,11 @@ class FreeTVLauncher(QMainWindow):
             return
         if cmd in ('home', 'quick') and time.monotonic() < getattr(self, 'ignore_home_until', 0):
             return                              # the button just chosen in Settings, not a Home
-        if cmd == 'show':                       # Home over an app: launcher on top, apps keep running
+        if self.locked and cmd.split(' ')[0] in ('resume', 'launch', 'video'):
+            return                              # the PIN comes first
+        if cmd in ('show', 'home', 'close'):    # the Home button, in any of its ways
+            self._forget_next()
+        if cmd == 'show':                      # Home over an app: launcher on top, apps keep running
             if self.desktop_open:
                 self.close_desktop()
             elif self._cast_on_screen():        # stopped behind, it would leave the phone waiting
@@ -1899,8 +2077,11 @@ class FreeTVLauncher(QMainWindow):
     def source_app(self, exe, name):
         """The entry of the list that runs `exe`, else one made for it (kept, so it is found open)."""
         for a in self.apps:
-            if shlex.split(a.get('path', '') or ' ')[:1] == [exe]:
-                return a
+            try:
+                if shlex.split(a.get('path', '') or ' ')[:1] == [exe]:
+                    return a
+            except ValueError:          # a file with an apostrophe in its name
+                pass
         made = self._source_apps.setdefault(exe, {'name': name, 'path': shlex.quote(exe), 'category': 'Media'})
         return made
 
@@ -2091,12 +2272,26 @@ class FreeTVLauncher(QMainWindow):
         QTimer.singleShot(400, self.media.poke)
 
     def change_volume(self, delta, mute=False):
-        if mute:
-            level, muted = Volume.toggle_mute()
-        else:
-            level = Volume.step(delta)
-            muted = False
-        self.osd.show_level(level, muted)
+        """In the background: with the sound server busy each order takes seconds."""
+        self._volume_orders.append(None if mute else delta)
+        if not self._volume_busy:
+            self._next_volume_order()
+
+    def _next_volume_order(self):
+        """One at a time; the steps of a held key that piled up go together."""
+        orders = self._volume_orders
+        self._volume_busy = bool(orders)
+        if not orders:
+            return
+        delta = orders.pop(0)
+        while delta is not None and orders and orders[0] is not None:
+            delta += orders.pop(0)
+
+        def done(result):
+            if result:
+                self.osd.show_level(*result)
+            self._next_volume_order()
+        _bg(Volume.toggle_mute if delta is None else lambda: (Volume.step(delta), False), done)
 
     def _on_volume_changed(self, level, muted):
         self.cast.transport.sound(level, muted)
@@ -2181,11 +2376,13 @@ class FreeTVLauncher(QMainWindow):
             self.set_sleep_timer(0)
         self.note_activity()
         self.cast.refresh()
+        self.weather.resume()
         _bg(system_settings.waking_remote, lambda mac: mac and self.remote_wake.watch(mac))
 
     # ================================================================== power
     def power_action(self, action):
-        if action != 'sleep' and self.running:
+        self._forget_next()
+        if action != 'sleep' and (self.running or self.closing):
             self.close_all_apps()
             QTimer.singleShot(CLOSE_APPS_MS, lambda: self.power_action(action))
             return
@@ -2209,15 +2406,14 @@ class FreeTVLauncher(QMainWindow):
         return (self.isActiveWindow() and self.inputs_enabled and not self.running
                 and not (self.desktop_open or self.locked or self.panel.is_open or self.search.isVisible()
                          or self.splash.active or self.sleep_deadline or self.home.menu
-                         or self.store.isVisible() or self.store.busy or self.player.isVisible()
+                         or self.store.isVisible() or self.store.busy or self.games.isVisible()
+                         or self.player.isVisible()
                          or self.home.moving is not None or self.home.moving_row or QApplication.activeModalWidget())
                 and (self.home.ambient or time.monotonic() - self.last_input >= seconds))
 
     def restart_launcher(self):
         self.save_config()
-        self.cleanup(restarting=True)
-        tell_systemd('WATCHDOG_USEC=900000000')     # the same service starts again: 15 min, as its first start
-        os.execv(sys.executable, [sys.executable] + sys.argv)
+        atv_settings.restart(self)
 
     # ================================================================== parental control (boot lock)
     def boot_lock(self):
@@ -2263,7 +2459,18 @@ class FreeTVLauncher(QMainWindow):
         if not (self.panel.is_open or self.player.isVisible() or self.search.isVisible() or self.store.isVisible() or self.games.isVisible()):
             self.home.keyReleaseEvent(ev)
 
+    def _wait_closing(self):
+        """Leaving: the games just closed end first, or are killed when their time is up."""
+        for closing in list(self.closing.values()):
+            while not closing.over():
+                time.sleep(0.05)
+
     def cleanup(self, restarting=False):
+        self._leaving = True
+        for closing in list(self.closing.values()):
+            closing.ask()
+        self._thaw(*list(self.frozen))      # first: nothing that fails below may leave them stopped
+        self._covers_waiting.clear()
         if getattr(self, '_cast_retry', None):
             self._cast_retry.stop()
         if getattr(self, 'player', None):
@@ -2276,8 +2483,10 @@ class FreeTVLauncher(QMainWindow):
             if not restarting:
                 app_window.hide_panels(False)
         for clock in getattr(self, 'game_clock', {}).values():
-            clock.save()
-        self._thaw(*list(self.frozen))
+            try:
+                clock.save()
+            except OSError as e:
+                print(f"cleanup game clock: {e}")
         app_window.stop()
         for name in ('sound_manager', 'background_manager', 'video_wallpaper_manager', 'gamepad'):
             obj = getattr(self, name, None)
@@ -2286,6 +2495,10 @@ class FreeTVLauncher(QMainWindow):
                     obj.cleanup()
             except Exception as e:
                 print(f"cleanup {name}: {e}")
+        try:
+            self.parental_control.note_waits()
+        except Exception as e:
+            print(f"cleanup parental_control: {e}")
         try:
             self.auto_sleep.close()
         except Exception as e:
@@ -2299,7 +2512,7 @@ class FreeTVLauncher(QMainWindow):
             self.shell_osd.close()
         except Exception as e:
             print(f"cleanup system_osd: {e}")
-        for name in ('cast', 'media', 'volume_watch', 'volume_overlay', 'splash_overlay'):
+        for name in ('cast', 'media', 'volume_watch', 'volume_overlay', 'splash_overlay', 'weather'):
             try:
                 getattr(self, name).stop()
             except Exception:
@@ -2309,6 +2522,7 @@ class FreeTVLauncher(QMainWindow):
             (runtime_dir() / 'freetvlauncher-state').unlink(missing_ok=True)
         except Exception:
             pass
+        self._wait_closing()
         if self.cover_worker and self.cover_worker.isRunning():
             self.cover_worker.wait(1000)
 
@@ -2325,6 +2539,14 @@ class FreeTVLauncher(QMainWindow):
 def keep_going(kind, error, trace):
     """An error in a timer or a key: PyQt would end the whole launcher for it."""
     print('Error: ' + ''.join(traceback.format_exception(kind, error, trace)), file=sys.stderr, flush=True)
+
+
+def leave(launcher, app):
+    """Quit, whatever goes wrong while cleaning up: else the shutdown waits for a launcher that stays."""
+    try:
+        launcher.cleanup()
+    finally:
+        app.quit()
 
 
 def main():
@@ -2362,7 +2584,7 @@ def main():
     def _quit(*_):
         print("Signal received, shutting down")
         watchdog.stopping()
-        QTimer.singleShot(0, lambda: (launcher.cleanup(), app.quit()))
+        QTimer.singleShot(0, lambda: leave(launcher, app))
     signal.signal(signal.SIGTERM, _quit)
     signal.signal(signal.SIGINT, _quit)
     tick = QTimer()

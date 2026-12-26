@@ -101,6 +101,60 @@ def _refresh_if_top(L, page):
         L.panel.refresh()
 
 
+class Reading:
+    """The answer of a program that may be slow: `get` gives the last one, reads it
+    again in the background and repaints the panel when it is another."""
+
+    def __init__(self, read):
+        self.read, self.value, self.known, self.busy = read, None, False, False
+
+    def set(self, value):
+        self.value, self.known = value, True
+
+    def get(self, L):
+        def done(value):
+            self.busy = False
+            changed = not self.known or value != self.value
+            self.set(value)
+            if changed and L.panel.is_open:
+                Item.invalidate_all()
+                L.panel.update()
+        if not self.busy:
+            self.busy = True
+            _bg(self.read, done)
+        return self.value
+
+    def text(self, L):
+        value = self.get(L)
+        return value if self.known else tr('Loading…')
+
+
+class PageReading(Reading):
+    """What the rows of `page` are made of: it is built again when the answer is another."""
+    page, again = None, False
+
+    def get(self, L):
+        def done(value):
+            changed = not self.known or value != self.value
+            self.set(value)
+            again = self.again
+            if changed:
+                _refresh_if_top(L, self.page)
+            self.busy = self.again = False
+            if again:
+                self.get(L)
+        if self.busy:
+            self.again = True       # something may have changed since it was asked
+        else:
+            self.busy = True
+            _bg(self.read, done)
+        return self.value
+
+
+def _loading():
+    return Item('info', tr('Loading…'), None, icon='refresh')
+
+
 # ====================================================================== bluetooth
 RETRY_SECONDS = 20
 _MAC = re.compile(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
@@ -384,6 +438,9 @@ def bt_device_page(L, d, parent):
         return next((x for x in B.state['devices'] if x['mac'] == mac), d)
 
     def connect():
+        if mac in B.busy:       # two at once: BlueZ rejects one and it would look like a failure
+            L.panel.pop()
+            return
         B.act(L, parent, mac, name, tr('Connecting…'), [(['connect', mac], 20, 'Connection successful')],
               tr('Connected to {name}'), tr('Could not connect to {name}'))
         L.panel.pop()
@@ -498,42 +555,53 @@ def output_summary():
 
 def audio_output_page(L):
     _ensure_dispatcher()
-    cache = {'st': audio_state()}
-    page = None
+    reading = PageReading(audio_state)
 
-    def reload():
-        cache['st'] = audio_state()
+    def change(work, done):
+        """The answer of `work`, with what there is after it."""
+        def finish(res):
+            ok, st = res or (False, None)
+            if st:
+                reading.set(st)
+            done(ok)
+            _refresh_if_top(L, page)
+        _bg(lambda: (work(), audio_state()), finish)
 
     def set_default(s):
-        subprocess.run(['wpctl', 'set-default', str(s['id'])], timeout=3)
-        reload()
-        L.toast(tr('Sound through {0}').format(_sink_label(s)[0]), _sink_label(s)[2])
-        L.panel.refresh()
+        def done(ok):
+            if ok:
+                L.toast(tr('Sound through {0}').format(_sink_label(s)[0]), _sink_label(s)[2])
+            else:
+                L.toast(tr('Could not change the audio output'), 'volume_off', 4000)
+        change(lambda: _rc(['wpctl', 'set-default', str(s['id'])], timeout=3)[0] == 0, done)
 
     def set_format(dev, idx, label):
-        was_default = any(s['device'] == dev['id'] and s['name'] == cache['st']['default']
-                          for s in cache['st']['sinks'])
-        subprocess.run(['wpctl', 'set-profile', str(dev['id']), str(idx)], timeout=3)
+        was_default = any(s['device'] == dev['id'] and s['name'] == reading.value['default']
+                          for s in reading.value['sinks'])
 
         def follow():
             # the sink is recreated with a new name: keep it as the default output
-            reload()
-            if was_default:
-                new = next((s for s in cache['st']['sinks'] if s['device'] == dev['id']), None)
-                if new:
-                    subprocess.run(['wpctl', 'set-default', str(new['id'])], timeout=3)
-                    reload()
-            _refresh_if_top(L, page)
-        QTimer.singleShot(900, follow)
-        L.toast(tr('Audio format: {0}').format(label), 'surround')
+            new = next((s for s in audio_state()['sinks'] if s['device'] == dev['id']), None)
+            if was_default and new:
+                _rc(['wpctl', 'set-default', str(new['id'])], timeout=3)
+
+        def done(ok):
+            if not ok:
+                L.toast(tr('Could not change the audio output'), 'volume_off', 4000)
+                return
+            QTimer.singleShot(900, lambda: change(follow, lambda _: None))
+            L.toast(tr('Audio format: {0}').format(label), 'surround')
+        change(lambda: _rc(['wpctl', 'set-profile', str(dev['id']), str(idx)], timeout=3)[0] == 0, done)
 
     def build():
-        st = cache['st']
+        st = reading.get(L) or {'sinks': [], 'devices': {}, 'default': None}
+        if not reading.known:
+            return [_loading()]
         items = [Item('header', tr('Play sound through'))]
         for s in st['sinks']:
             title, sub, icon = _sink_label(s)
             items.append(Item('radio', title, sub, icon=icon,
-                              value=(lambda s=s: s['name'] == cache['st']['default']),
+                              value=(lambda s=s: s['name'] == st['default']),
                               on=(lambda s=s: set_default(s))))
         if not st['sinks']:
             items.append(Item('info', tr('No audio outputs'), None, icon='volume_off'))
@@ -547,13 +615,12 @@ def audio_output_page(L):
                         tr('Surround 5.1'): tr('5.1 soundbar or receiver'),
                         tr('Surround 7.1'): tr('7.1 receiver')}.get(label)
                 items.append(Item('radio', label, desc, icon='surround',
-                                  value=(lambda dev=dev, idx=idx: cache['st']['devices'].get(dev['id'], {})
-                                         .get('profile') == idx),
+                                  value=(lambda dev=dev, idx=idx: dev['profile'] == idx),
                                   on=(lambda dev=dev, idx=idx, label=label: set_format(dev, idx, label))))
         return items
 
-    page = Page(tr('Audio output'), build=build,
-                desc=tr('Some apps have their own output setting.'))
+    page = reading.page = Page(tr('Audio output'), build=build,
+                               desc=tr('Some apps have their own output setting.'))
     return page
 
 
@@ -650,11 +717,15 @@ def try_display_change(L, label, apply_args, revert_args, restart_on_keep=False,
                 L.toast(tr('Adjusting to the new resolution…'), 'display', 3000)
                 QTimer.singleShot(1500, L.restart_launcher)
         else:
-            _kscreen(*revert_args)
-            L.toast(tr('Previous settings restored'), 'restore', 4000)
+            if _kscreen(*revert_args):
+                L.toast(tr('Previous settings restored'), 'restore', 4000)
+            else:
+                L.toast(tr('Could not restore the previous settings'), 'info', 4000)
         QTimer.singleShot(400, L.panel.refresh)
 
     def keep():
+        if time.monotonic() - shown < 0.5:      # OK pressed again while the TV was changing
+            return
         finish(True)
         L.panel.pop()
 
@@ -673,14 +744,35 @@ def try_display_change(L, label, apply_args, revert_args, restart_on_keep=False,
     ], desc=lambda: tr('Reverting in {0} s.').format(state['left']),
         on_leave=lambda: finish(False))
     page.idx = 0
+    shown = time.monotonic()
     timer.timeout.connect(tick)
     timer.start(1000)
     L.panel.push(page)
 
 
+def _with_display(L, page, change):
+    """change(state of the display now), unless the user left `page` meanwhile."""
+    def done(st):
+        page.asking = False
+        if st and L.panel.is_open and L.panel.stack and L.panel.stack[-1] is page:
+            change(st)
+    if not getattr(page, 'asking', False):      # OK pressed again
+        page.asking = True
+        _bg(display_state, done)
+
+
 def display_page(L):
+    reading = PageReading(display_state)
+
+    def switch_hdr(st):
+        try_display_change(L, tr('HDR off') if st['hdr'] else tr('HDR on'),
+                           [f"output.{st['name']}.hdr.{'disable' if st['hdr'] else 'enable'}"],
+                           [f"output.{st['name']}.hdr.{'enable' if st['hdr'] else 'disable'}"])
+
     def build():
-        st = display_state()
+        st = reading.get(L)
+        if not reading.known:
+            return [_loading()]
         if not st:
             return [Item('info', tr('No display detected'), tr('kscreen-doctor did not respond'), icon='display')]
         w, h, r = st['current'] or (0, 0, 0)
@@ -691,10 +783,7 @@ def display_page(L):
         if st['hdr_capable']:
             items.append(Item('toggle', 'HDR', tr('Needs TV support'), icon='hdr',
                               value=lambda: st['hdr'],
-                              on=lambda: try_display_change(
-                                  L, tr('HDR off') if st['hdr'] else tr('HDR on'),
-                                  [f"output.{st['name']}.hdr.{'disable' if st['hdr'] else 'enable'}"],
-                                  [f"output.{st['name']}.hdr.{'enable' if st['hdr'] else 'disable'}"])))
+                              on=lambda: _with_display(L, page, switch_hdr)))
         items += [
             Item('page', tr('RGB color range'), RGB_LABELS.get(st['rgb'], RGB_LABELS[0])[1], icon='contrast',
                  page=lambda: rgb_page(L)),
@@ -704,8 +793,9 @@ def display_page(L):
             Item('info', tr('Output'), f"{st['name']}", icon='hdmi'),
         ]
         return items
-    return Page(tr('Display'), build=build,
-                desc=tr('If the screen goes black, wait 15 s.'))
+    page = reading.page = Page(tr('Display'), build=build,
+                               desc=tr('If the screen goes black, wait 15 s.'))
+    return page
 
 
 def _best_rate(st, w, h, prefer):
@@ -716,10 +806,9 @@ def _best_rate(st, w, h, prefer):
 
 
 def resolution_page(L):
-    def choose(w, h):
-        st = display_state()
-        if not st:
-            return
+    reading = PageReading(display_state)
+
+    def choose(st, w, h):
         r = _best_rate(st, w, h, st['current'][2] if st['current'] else 60)
         mid = st['modes'].get((w, h, r))
         if not mid or mid == st['mode_id']:
@@ -728,7 +817,9 @@ def resolution_page(L):
                            restart_on_keep=True)
 
     def build():
-        st = display_state()
+        st = reading.get(L)
+        if not reading.known:
+            return [_loading()]
         if not st:
             return []
         cur = st['current'][:2] if st['current'] else None
@@ -736,15 +827,17 @@ def resolution_page(L):
         sizes = sorted({k[:2] for k in st['modes'] if abs(k[0] * 9 - k[1] * 16) <= 16 or k[:2] == cur},
                        key=lambda s: (s[0] * s[1], s[0]), reverse=True)
         return [Item('radio', _res_label(w, h), None, value=(lambda w=w, h=h: (w, h) == cur),
-                     on=(lambda w=w, h=h: choose(w, h))) for (w, h) in sizes]
-    return Page(tr('Resolution'), build=build,
-                desc=tr('The interface restarts after changing.'))
+                     on=(lambda w=w, h=h: _with_display(L, page, lambda st: choose(st, w, h)))) for (w, h) in sizes]
+    page = reading.page = Page(tr('Resolution'), build=build,
+                               desc=tr('The interface restarts after changing.'))
+    return page
 
 
 def refresh_page(L):
-    def choose(r):
-        st = display_state()
-        if not st or not st['current']:
+    reading = PageReading(display_state)
+
+    def choose(st, r):
+        if not st['current']:
             return
         w, h, _ = st['current']
         mid = st['modes'].get((w, h, r))
@@ -753,49 +846,62 @@ def refresh_page(L):
         try_display_change(L, _hz(r), *mode_args(st, (w, h, r)))
 
     def build():
-        st = display_state()
+        st = reading.get(L)
+        if not reading.known:
+            return [_loading()]
         if not st or not st['current']:
             return []
         w, h, cr = st['current']
         rates = sorted({k[2] for k in st['modes'] if k[:2] == (w, h)}, reverse=True)
         hints = {60.0: tr('Menus and games'), 50.0: tr('European TV (PAL)'), 23.98: tr('Cinema (films)'),
                  24.0: tr('Cinema')}
-        return [Item('radio', _hz(r), hints.get(r), value=(lambda r=r: r == cr), on=(lambda r=r: choose(r)))
+        return [Item('radio', _hz(r), hints.get(r), value=(lambda r=r: r == cr),
+                     on=(lambda r=r: _with_display(L, page, lambda st: choose(st, r))))
                 for r in rates]
-    return Page(tr('Refresh rate'), build=build)
+    page = reading.page = Page(tr('Refresh rate'), build=build)
+    return page
 
 
 def rgb_page(L):
-    def choose(code):
-        st = display_state()
-        if not st or st['rgb'] == code:
+    reading = PageReading(display_state)
+
+    def choose(st, code):
+        if st['rgb'] == code:
             return
         try_display_change(L, tr('RGB range {0}').format(RGB_LABELS[code][1]),
                            [f"output.{st['name']}.rgbrange.{RGB_LABELS[code][0]}"],
                            [f"output.{st['name']}.rgbrange.{RGB_LABELS.get(st['rgb'], RGB_LABELS[0])[0]}"])
 
     def build():
-        st = display_state() or {'rgb': 0}
-        return [Item('radio', lbl, desc, value=(lambda c=c: st['rgb'] == c), on=(lambda c=c: choose(c)))
+        st = reading.get(L) or {'rgb': 0}
+        if not reading.known:
+            return [_loading()]
+        return [Item('radio', lbl, desc, value=(lambda c=c: st['rgb'] == c),
+                     on=(lambda c=c: _with_display(L, page, lambda st: choose(st, c))))
                 for c, (_, lbl, desc) in RGB_LABELS.items()]
-    return Page(tr('RGB color range'), build=build)
+    page = reading.page = Page(tr('RGB color range'), build=build)
+    return page
 
 
 def overscan_page(L):
-    def choose(v):
-        st = display_state()
-        if st:
-            _kscreen(f"output.{st['name']}.overscan.{v}")
-            L.panel.refresh()
+    reading = PageReading(display_state)
+
+    def choose(st, v):
+        _kscreen(f"output.{st['name']}.overscan.{v}")
+        L.panel.refresh()
 
     def build():
-        st = display_state() or {'overscan': 0}
+        st = reading.get(L) or {'overscan': 0}
+        if not reading.known:
+            return [_loading()]
         return [Item('radio', tr('None') if v == 0 else f'{v} %',
                      tr('Recommended') if v == 0 else None,
-                     value=(lambda v=v: st['overscan'] == v), on=(lambda v=v: choose(v)))
+                     value=(lambda v=v: st['overscan'] == v),
+                     on=(lambda v=v: _with_display(L, page, lambda st: choose(st, v))))
                 for v in (0, 1, 2, 3, 4, 5, 6, 8, 10)]
-    return Page(tr('Overscan'), build=build,
-                desc=tr('Raise it if the edges are cut off.'))
+    page = reading.page = Page(tr('Overscan'), build=build,
+                               desc=tr('Raise it if the edges are cut off.'))
+    return page
 
 
 # ====================================================================== updates
@@ -811,14 +917,25 @@ def _check_launcher():
 _FLATPAK_RUNTIMES = ('org.freedesktop.', 'org.gnome.', 'org.kde.', 'org.gtk.')
 
 
+def _listed(cmd, timeout):
+    """The lines a program writes: none when it is not installed, None when it failed."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return r.stdout.splitlines() if r.returncode == 0 or r.stdout.strip() else None
+
+
 def _check_flatpak():
-    out = _run(['flatpak', 'remote-ls', '--updates', '--columns=application'], timeout=60)
-    return sorted({ln.strip() for ln in out.splitlines() if ln.strip() and 'Application' not in ln})
+    lines = _listed(['flatpak', 'remote-ls', '--updates', '--columns=application'], 60)
+    return lines and sorted({ln.strip() for ln in lines if ln.strip() and 'Application' not in ln})
 
 
 def _check_apt():
-    out = _run(['apt', 'list', '--upgradable'], timeout=30)
-    return [ln.split('/')[0] for ln in out.splitlines() if '/' in ln and '[' in ln]
+    lines = _listed(['apt', 'list', '--upgradable'], 30)
+    return lines and [ln.split('/')[0] for ln in lines if '/' in ln and '[' in ln]
 
 
 def _unit_state():
@@ -837,6 +954,7 @@ def auto_security_updates():
 class Updates:
     info = {'flatpak': None, 'apt': None, 'launcher': None, 'checked': 0}
     checking = False
+    _waiting = []       # called when the check under way ends
     running = None      # 'flatpak' | 'apt'
     eta = update_progress.Estimator()
 
@@ -873,10 +991,15 @@ class Updates:
         if not cls.info['checked']:
             return tr('Apps, system and FreeTVLauncher')
         n = cls.total()
-        return tr('Updates available: {0}').format(n) if n else tr('Everything is up to date')
+        if n:
+            return tr('Updates available: {0}').format(n)
+        failed = None in (cls.info['flatpak'], cls.info['apt']) or (cls.info['launcher'] or {}).get('status') == 'error'
+        return tr('Could not check for updates') if failed else tr('Everything is up to date')
 
     @classmethod
     def check(cls, then=None):
+        if then:
+            cls._waiting.append(then)
         if cls.checking:
             return
         cls.checking = True
@@ -891,8 +1014,9 @@ class Updates:
                 cls.info = res
                 if cls.on_checked:
                     cls.on_checked()
-            if then:
-                then()
+            waiting, cls._waiting = cls._waiting, []
+            for fn in waiting:
+                fn()
         _bg(work, done)
 
     @classmethod
@@ -939,8 +1063,11 @@ class Updates:
         cls.eta = update_progress.Estimator()
 
         def poll():
-            st = _unit_state()
-            if st.get('ActiveState') in ('activating', 'active', 'reloading'):
+            _bg(_unit_state, polled)
+
+        def polled(st):
+            # no answer is not an end: systemctl can be slow while packages are installed
+            if not st or st.get('ActiveState') in ('activating', 'active', 'reloading'):
                 _refresh_if_top(L, page)
                 QTimer.singleShot(3000, poll)
                 return
@@ -1149,6 +1276,11 @@ def updates_page(L):
         t = U.info['checked']
         return time.strftime(tr('Last check: %d/%m %H:%M'), time.localtime(t)) if t else tr('Not checked')
 
+    def _checked(found):
+        if found is not None:
+            return tr('Up to date'), None, 'check_circle'
+        return (tr('Could not check for updates') if U.info['checked'] else '—'), None, 'info'
+
     def build():
         i = U.info
         busy = U.running
@@ -1170,17 +1302,16 @@ def updates_page(L):
             items.append(Item('action', tr('Update apps ({0})').format(len(fl)), names,
                               icon='download', enabled=not busy, on=lambda: U.run_flatpak(L, page)))
         else:
-            items.append(Item('info', tr('Up to date') if fl is not None else '—', None, icon='check_circle'))
+            items.append(Item('info', *_checked(fl)))
 
         # ---- System (APT)
         ap = i['apt']
-        unit = _unit_state().get('LoadState') == 'loaded'
         items.append(Item('header', tr('System')))
         if busy == 'apt':
             title, subtitle = U.system_progress()
             items.append(Item('info', title, subtitle, icon='download'))
         elif ap:
-            if unit:
+            if _unit_state().get('LoadState') == 'loaded':
                 items.append(Item('action', tr('Update packages ({0})').format(len(ap)),
                                   'Ubuntu / Kubuntu', icon='download', enabled=not busy,
                                   on=lambda: L.panel.confirm(tr('Update the system?'),
@@ -1191,7 +1322,7 @@ def updates_page(L):
                                   tr('Enable with: install.sh --system'),
                                   icon='lock'))
         else:
-            items.append(Item('info', tr('Up to date') if ap is not None else '—', None, icon='check_circle'))
+            items.append(Item('info', *_checked(ap)))
         items.append(Item('info', tr('Automatic security patches'),
                           tr('On (daily)') if auto_security_updates() else tr('Off'), icon='security'))
         if Path('/var/run/reboot-required').exists():
@@ -1238,6 +1369,6 @@ def updates_page(L):
     busy = lambda: bool(U.running or SelfUpdate.installing)
     if busy():
         QTimer.singleShot(1000, lambda: _follow(L, page, busy))
-    if not U.checking and time.time() - U.info['checked'] > 600:
+    if U.checking or time.time() - U.info['checked'] > 600:
         U.check(lambda: _refresh_if_top(L, page))
     return page

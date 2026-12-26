@@ -42,12 +42,15 @@ class SearchScreen(QWidget):
         self.zone = 'kbd'     # 'kbd' | 'results'
         self.k = 0
         self.r = 0
+        self._top_row = 0
+        self._pressed = False    # OK was pressed here: until then its repeats are of the press that opened this
         self._hits = []
         self.hide()
 
     def open(self):
         self.text = ''
         self.zone, self.k, self.r = 'kbd', 0, 0
+        self._top_row, self._pressed = 0, False
         self.setGeometry(self.parentWidget().rect())
         self.show()
         self.raise_()
@@ -87,9 +90,10 @@ class SearchScreen(QWidget):
         draw_icon(p, 'search', QRectF(bar.left() + s(22), bar.top(), s(40), bar.height()), theme.TEXT_2, px=s(34))
         p.setFont(font(s(30)))
         if self.text:
+            shown = p.fontMetrics().elidedText(self.text, Qt.TextElideMode.ElideLeft, int(bar.width() - s(120)))
             p.setPen(theme.TEXT)
-            p.drawText(bar.adjusted(s(80), 0, -s(30), 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text)
-            cx = bar.left() + s(80) + p.fontMetrics().horizontalAdvance(self.text) + s(3)
+            p.drawText(bar.adjusted(s(80), 0, -s(30), 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, shown)
+            cx = bar.left() + s(80) + p.fontMetrics().horizontalAdvance(shown) + s(3)
         else:
             p.setPen(theme.TEXT_3)
             p.drawText(bar.adjusted(s(80), 0, -s(30), 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -140,10 +144,17 @@ class SearchScreen(QWidget):
         cw, ch = s(300), s(169)
         cols = max(1, int((self.width() - rx - s(96) + s(28)) // (cw + s(28))))
         self._res_cols = cols
+        self.r = max(0, min(self.r, len(res) - 1))
+        if not res:
+            self.zone = 'kbd'
+        rows = max(1, int((self.height() - s(250) - s(40) + s(70)) // (ch + s(70))))
+        row = self.r // cols
+        self._top_row = min(max(self._top_row, row - rows + 1), row)
+        first = self._top_row * cols
         focus_r = self.r if self.zone == 'results' else -1
         focused = None
-        for i, ai in enumerate(res[:cols * 4]):
-            rr, cc = divmod(i, cols)
+        for i, ai in enumerate(res[first:first + rows * cols], first):
+            rr, cc = divmod(i - first, cols)
             rect = QRectF(rx + cc * (cw + s(28)), s(250) + rr * (ch + s(70)), cw, ch)
             key = ('res', i)
             self.a.set(key, 1.0 if i == focus_r else 0.0)
@@ -242,6 +253,10 @@ class SearchScreen(QWidget):
             elif key == Qt.Key.Key_Down and r < last_row:
                 self.k = self._key_at(r + 1, c)
             elif key in OK_KEYS:
+                if not ev.isAutoRepeat():
+                    self._pressed = True
+                elif not self._pressed:
+                    return
                 self._press(KEYS[self.k])
                 self._sound('select')
             elif key == Qt.Key.Key_Backspace:
@@ -256,7 +271,7 @@ class SearchScreen(QWidget):
             self._sound('navigate') if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down) else None
         else:
             cols = getattr(self, '_res_cols', 4)
-            n = min(len(res), cols * 4)
+            n = len(res)
             if key == Qt.Key.Key_Left:
                 if self.r % cols == 0:
                     self.zone = 'kbd'
@@ -304,3 +319,11 @@ class SearchScreen(QWidget):
                         return
                 self.update()
                 return
+
+    def wheelEvent(self, ev):
+        d, count = ev.angleDelta().y(), len(self.results())
+        if d and count:
+            step = getattr(self, '_res_cols', 4)
+            self.zone = 'results'
+            self.r = max(0, min(count - 1, self.r + (-step if d > 0 else step)))
+            self.update()

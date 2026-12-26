@@ -1,8 +1,8 @@
 """Set keys in an emulator's .ini file, leaving the rest of the file as it is."""
-import os
 import re
-import shutil
 from pathlib import Path
+
+from modules.games import paths
 
 
 def read(path, section, key, default=None):
@@ -46,13 +46,14 @@ def update(path, values):
     The first change keeps a copy of the original next to it (.ftvl-backup)."""
     path = Path(path)
     try:
-        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
+        # letters in another encoding go back as they were
+        lines = path.read_text(encoding='utf-8', errors='surrogateescape').splitlines()
+    except FileNotFoundError:           # one that is there but cannot be read is not replaced
         lines = []
     backup = path.with_name(path.name + '.ftvl-backup')
     if lines and not backup.exists():
         try:
-            shutil.copy2(path, backup)
+            paths.write_whole(backup, path.read_bytes(), like=path)
         except OSError:
             pass
     pending = {(s, k): _text(v) for (s, k), v in values.items()}
@@ -79,9 +80,7 @@ def update(path, values):
     for sec in dict.fromkeys(s for s, _ in pending):         # sections not in the file
         out += ['', f'[{sec}]'] + [f'{k} = {v}' for (s, k), v in pending.items() if s == sec]
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text('\n'.join(out) + '\n', encoding='utf-8')
-    os.replace(tmp, path)
+    paths.write_whole(path, ('\n'.join(out) + '\n').encode('utf-8', 'surrogateescape'))
 
 
 def _flush(out, section, pending, last_in):
@@ -108,9 +107,9 @@ def write_keeping_backup(path, text):
     backup = path.with_name(path.name + '.ftvl-backup')
     try:
         old = path.read_text(encoding='utf-8', errors='replace')
-    except OSError:
+    except FileNotFoundError:
         old = None
     if old is not None and old != text and not backup.exists():
-        shutil.copy2(path, backup)
+        paths.write_whole(backup, path.read_bytes(), like=path)
     if old != text:
-        path.write_text(text, encoding='utf-8')
+        paths.write_whole(path, text.encode('utf-8'))

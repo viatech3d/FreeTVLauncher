@@ -12,7 +12,7 @@ from pathlib import Path
 from modules import i18n
 from modules.locale_info import lang_country
 
-FIELD_CODES = re.compile(r'%[fFuUdDnNickvm]')
+FIELD_CODES = re.compile(r'%([fFuUdDnNickvm%])')
 
 
 def _data_dirs():
@@ -100,7 +100,7 @@ def parse_desktop(path, lang_keys):
     try_exec = data.get('TryExec')
     if try_exec and not (os.path.isabs(try_exec) and os.path.exists(try_exec)) and not shutil.which(try_exec):
         return None
-    cmd = FIELD_CODES.sub('', exec_line).replace('%%', '%')
+    cmd = FIELD_CODES.sub(lambda m: '%' if m.group(1) == '%' else '', exec_line)
     cmd = re.sub(r'@@[uf]?\s*@@', '', cmd)
     cmd = ' '.join(cmd.split())
     try:
@@ -164,6 +164,19 @@ def scan_installed():
     return sorted(out, key=lambda a: a['name'].lower())
 
 
+def find_installed(desktop_id):
+    """The installed app of that .desktop file, or None. Unlike the list above, also
+    when another app has the same visible name."""
+    for d in _data_dirs():
+        path = Path(d) / 'applications' / desktop_id
+        if path.is_file():
+            info = parse_desktop(path, _lang_keys())
+            if info:
+                info['name'] = shown_name(info['name'], info['path'])
+            return info
+    return None
+
+
 def is_same_app(launcher_app, installed):
     """Match an existing launcher entry with a detected installed app."""
     if launcher_app.get('desktop_id') and launcher_app.get('desktop_id') == installed.get('desktop_id'):
@@ -173,8 +186,8 @@ def is_same_app(launcher_app, installed):
     if p1 and p1 == p2:
         return True
     # flatpak entries: compare application id
-    m1 = re.search(r'flatpak run .*?\s([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)', p1)
-    m2 = re.search(r'flatpak run .*?\s([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)', p2)
+    m1 = re.search(r'flatpak run\s(?:.*?\s)?([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)', p1)
+    m2 = re.search(r'flatpak run\s(?:.*?\s)?([a-zA-Z0-9_.-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)', p2)
     if m1 and m2 and m1.group(1) == m2.group(1):
         return True
     return False
