@@ -10,6 +10,7 @@ from modules.games.controllers import PAUSE_BUTTONS
 from modules.games.emulators import EMULATORS
 
 PLAIN = {'command': '', 'paths': [], 'settings': {}}
+RETRY_S = 2                     # between tries of a file the disk did not give
 
 
 def config_dir():
@@ -25,23 +26,58 @@ class Store:
         self.file = self.dir / 'games.json'
         self.stats_file = self.dir / 'games_stats.json'
         self.lock = threading.RLock()
-        self.data = self._read(self.file, {'frontend': True, 'emulators': {}})
-        self.stats = self._read(self.stats_file, {})
+        self._unread = {}               # file the disk did not give -> when it was last tried
+        self._held = {self.file: {'frontend': True, 'emulators': {}}, self.stats_file: {}}
+        for file, default in self._held.items():
+            self._held[file] = self._read(file, default)
 
-    @staticmethod
-    def _read(path, default):
+    @property
+    def data(self):
+        return self._get(self.file)
+
+    @property
+    def stats(self):
+        return self._get(self.stats_file)
+
+    def _get(self, file):
+        """What a file has. One the disk did not give is tried again, and then wins over
+        what was changed meanwhile, which started from nothing."""
+        if file in self._unread:
+            with self.lock:
+                if time.monotonic() - self._unread.get(file, float('inf')) >= RETRY_S:
+                    self._held[file] = self._read(file, self._held[file])
+        return self._held[file]
+
+    def _read(self, path, default):
+        """What was saved; a damaged file is kept aside, or the next save would replace it."""
+        self._unread.pop(path, None)
         try:
-            data = json.loads(Path(path).read_text(encoding='utf-8'))
-            return data if isinstance(data, dict) else default
-        except (OSError, ValueError):
+            # surrogateescape: the names of files may be in any encoding
+            data = json.loads(Path(path).read_text(encoding='utf-8', errors='surrogateescape'))
+            if not isinstance(data, dict):
+                raise ValueError('not an object')
+            return data
+        except FileNotFoundError:
+            return default
+        except OSError as e:            # it may be whole: neither moved nor written over
+            print(f'[games] could not read {path.name}: {e}')
+            self._unread[path] = time.monotonic()
+            return default
+        except ValueError as e:
+            print(f'[games] {path.name} is damaged: {e}')
+            try:
+                os.replace(path, f'{path}.corrupt')
+            except OSError as e:
+                print(f'[games] could not keep {path.name} aside: {e}')
             return default
 
     def _write(self, path, data):
+        if path in self._unread:
+            print(f'[games] {path.name} not saved: the one on the disk could not be read')
+            return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + '.tmp')
-            tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding='utf-8')
-            os.replace(tmp, path)
+            paths.write_whole(path, json.dumps(data, indent=1, ensure_ascii=False).encode('utf-8', 'surrogateescape'))
         except OSError as e:
             print(f'[games] could not save {path.name}: {e}')
 

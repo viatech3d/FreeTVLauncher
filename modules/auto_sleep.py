@@ -234,9 +234,17 @@ class AutoSleep(QObject):
         seen = last_input()
         if seen is None or time.monotonic() - seen < UNUSED_S:
             return
-        self._checking = True
         ignore = set(self.ignored())
-        threading.Thread(target=lambda: self._checked.emit(busy_reason(ignore)), daemon=True).start()
+        self._checking = True
+        threading.Thread(target=self._check, args=(ignore,), daemon=True).start()
+
+    def _check(self, ignore):
+        try:
+            reason = busy_reason(ignore)
+        except Exception as e:              # it has to answer: no other check starts until then
+            print(f"[sleep] check: {e}")
+            reason = 'unknown'
+        self._checked.emit(reason)
 
     def _decide(self, reason):
         self._checking = False

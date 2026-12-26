@@ -2,6 +2,8 @@
 Description=FreeTVLauncher kiosk panel
 After=graphical-session.target
 PartOf=graphical-session.target
+# Never given up: with only a remote nobody could start it again
+StartLimitIntervalSec=0
 
 [Service]
 # Started once its window is up (READY=1): the watchdog counts from then on, so a
@@ -20,7 +22,13 @@ ExecStart="@APPDIR@/scripts/launcher.sh"
 ExecStopPost=-"@APPDIR@/venv/bin/python3" -m modules.app_window show-panels
 Restart=on-failure
 RestartSec=2
-TimeoutStopSec=10
+# One that keeps failing is tried less and less often, up to every 30 s, with the
+# desktop's panels in place meanwhile (ExecStopPost runs before the wait). systemd
+# older than 254 ignores these two and tries every 2 s.
+RestartSteps=5
+RestartMaxDelaySec=30
+# On leaving, games get about 8 s to save and close, and the windows a few more
+TimeoutStopSec=30
 # The launcher pings systemd from its event loop; if the UI freezes for this
 # long, and not for want of a busy disk, systemd kills it and Restart=on-failure
 # brings it back.

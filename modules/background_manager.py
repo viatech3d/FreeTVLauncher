@@ -35,6 +35,7 @@ from pathlib import Path
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
+from modules.atv import system_settings as sysset
 from modules.i18n import tr
 from modules.slideshow import Playlist, create_slideshow, scan_folders, SlideshowGL, set_captions
 from modules.online_photos import OnlinePhotoFeed, SOURCES as ONLINE_SOURCES, DEFAULT_SOURCES
@@ -63,6 +64,8 @@ PHOTO_ORIGINS = {
     'both': tr('Internet and my folders'),
 }
 ONLINE_REFRESH_MS = 3 * 3600 * 1000
+OFFLINE_RETRY_MS = 120 * 1000      # no photo yet and no network
+SLOW_SCAN_MS = 2000
 
 
 class BackgroundManager:
@@ -82,6 +85,7 @@ class BackgroundManager:
         self._switching = False
         self._paused = False
         self._playlist_key = None
+        self._scan = 0                 # the search for photos that counts
         self._gl_checked = False
         self.feed = None               # OnlinePhotoFeed, created in initialize()
         self._waiting_online = False   # showing a fallback until the first downloads
@@ -143,8 +147,7 @@ class BackgroundManager:
         """Creates the slideshow layer (below every other child of the
         window) and shows the photo modes. The video mode starts in
         start_deferred(), once the window is visible."""
-        self.widget = create_slideshow(self.parent, self.renderer)
-        self.widget.on_change = self._notify
+        self._create_widget(self.renderer)
         self.resize_to_parent()
         self.widget.lower()
         self.widget.hide()
@@ -158,6 +161,11 @@ class BackgroundManager:
         QTimer.singleShot(4000, self._refresh_online)
         if self.mode != 'video':
             self._apply(self.mode)
+
+    def _create_widget(self, renderer):
+        self.widget = create_slideshow(self.parent, renderer)
+        self.widget.on_change = self._notify
+        self.widget.fallback = self._bundled_image()
 
     def start_deferred(self):
         """Called by main() after show(): starts the video wallpaper."""
@@ -191,8 +199,10 @@ class BackgroundManager:
                 'kenburns': self.kenburns, 'pair': False}
 
     def default_image(self):
-        if self.image and Path(self.image).is_file():
-            return self.image
+        # not looked for here, its disk may not answer: the widget has a fallback
+        return self.image or self._bundled_image()
+
+    def _bundled_image(self):
         d = self.wallpaper_folder / 'default.jpg'
         if d.is_file():
             return str(d)
@@ -211,16 +221,18 @@ class BackgroundManager:
         """Puts `mode` on screen. Returns False if it could not be shown
         (video without mpv); a photo is shown instead in that case."""
         self.active_mode = mode
+        self._scan += 1
         w = self.widget
         if mode == 'video':
-            if w is not None:
-                w.stop()
-                w.hide()
             if self.video is None:
                 return self._fallback_photo()
-            if not (self.video.enabled and self.video.available):
+            if not (self.video.enabled and self.video.player):      # attach_video() only marks it
                 if not self.video.toggle_enabled(True):
                     return self._fallback_photo()
+            elif self.video.playing:
+                self.suspend_for_video()
+            else:
+                self.cover_video()
             self._notify()
             return True
 
@@ -243,20 +255,36 @@ class BackgroundManager:
             return True
         folders = self._photo_folders(mode)
         self._waiting_online = False
-        playlist = Playlist(folders, self.order)
-        if self._uses_online(mode):
-            self._refresh_online()
-        if len(playlist) == 0 and self._uses_online(mode):
-            # no photo downloaded yet (first run / offline): local photos meanwhile
-            self._waiting_online = True
-            playlist = Playlist(self.folders, self.order)
-        if len(playlist) == 0:
-            print(f"[wallpaper] no photos in {folders}, showing the default image")
-            self._playlist_key = None
-            w.show_static(self.default_image())
-            return True
         self._playlist_key = (tuple(folders), self.order)
-        w.start_playlist(playlist, **self._photo_params(mode))
+        online = self._uses_online(mode)
+        if online:
+            self._refresh_online()
+        scan, local, order = self._scan, list(self.folders), self.order
+
+        def find():
+            playlist = Playlist(folders, order)
+            if len(playlist) or not online:
+                return playlist, False
+            # no photo downloaded yet (first run / offline): local photos meanwhile
+            return Playlist(local, order), True
+
+        def found(answer):
+            if scan != self._scan:
+                return
+            self._scan += 1
+            playlist, self._waiting_online = answer
+            if len(playlist) == 0:
+                print(f"[wallpaper] no photos in {folders}, showing the default image")
+                self._playlist_key = None
+                self.widget.show_static(self.default_image())
+                return
+            self.widget.start_playlist(playlist, **self._photo_params(mode))
+
+        def slow():
+            if scan == self._scan and self.widget.cur is None:
+                self.widget.show_static(self._bundled_image())
+        sysset._bg(find, found)         # a network folder may take long
+        QTimer.singleShot(SLOW_SCAN_MS, slow)
         return True
 
     # ------------------------------------------------------------------ photo origin (Internet / folders)
@@ -288,6 +316,8 @@ class BackgroundManager:
         if (self._waiting_online and self._uses_online(self.active_mode)
                 and self.feed.count(self.online_sources) > 0):
             self._apply(self.active_mode)
+        elif self._waiting_online and self.feed.offline and not n:
+            QTimer.singleShot(OFFLINE_RETRY_MS, self._refresh_online)
         self._notify()
 
     def _schedule_gl_check(self):
@@ -310,12 +340,11 @@ class BackgroundManager:
         w.hide()
         w.on_change = None
         w.deleteLater()
-        self.widget = create_slideshow(self.parent, 'raster')
-        self.widget.on_change = self._notify
+        self._create_widget('raster')
         self.resize_to_parent()
         self.widget.lower()
         self.widget.hide()
-        if self.active_mode in PHOTO_MODES or (self.active_mode == 'video' and not (self.video and self.video.enabled)):
+        if self.active_mode in PHOTO_MODES or (self.active_mode == 'video' and not (self.video and self.video.playing)):
             self._apply(self.active_mode)
 
     def _fallback_photo(self):
@@ -420,6 +449,7 @@ class BackgroundManager:
     def clear_online_cache(self):
         if self.feed is not None:
             self.feed.clear()
+            self._playlist_key = None      # what it was showing is gone
             self._reconfigure()
 
     def candidate_folders(self):
@@ -431,12 +461,14 @@ class BackgroundManager:
                  Path(os.environ.get('XDG_CONFIG_HOME', home / '.config')) / 'FreeTVLauncher' / 'wallpapers']
         out = []
         for f in list(self.folders) + [str(c) for c in cands]:
-            if f not in out and (f in self.folders or Path(f).is_dir()):
+            if f not in out and (f in self.folders or os.path.isdir(f)):
                 out.append(f)
         return out
 
     def caption(self):
         """Caption of the photo on screen (None for video / solid)."""
+        if self.active_mode == 'video' and self.video and self.video.enabled and not self.video.playing:
+            return ''               # the photo that stands in for the video
         if self.active_mode not in ('slideshow', 'ambient') or self.widget is None:
             return None
         if not self.show_caption:
@@ -478,6 +510,13 @@ class BackgroundManager:
         if self.widget is not None:
             self.widget.stop()
             self.widget.hide()
+        self._notify()
+
+    def cover_video(self):
+        """There is no video to show (loading, no network...): a photo over it."""
+        self._fallback_photo()
+        if self.video.surface is not None:
+            self.video.surface.lower()
 
     def resume_after_video(self):
         """The video wallpaper was switched off. When we did it ourselves
@@ -494,5 +533,6 @@ class BackgroundManager:
             self._apply(self.active_mode)
 
     def cleanup(self):
+        self._scan += 1
         if self.widget is not None:
             self.widget.stop()

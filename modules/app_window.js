@@ -18,4 +18,4 @@ function fill(window) {
 
 (workspace.windowAdded || workspace.clientAdded).connect(fill);
 // apps already running only show their window again
-workspace.windowActivated.connect(fill);
+(workspace.windowActivated || workspace.clientActivated).connect(fill);

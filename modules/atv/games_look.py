@@ -52,6 +52,10 @@ def style():
     return _current
 
 
+def games_text(n):
+    return tr('1 game') if n == 1 else tr('{0} games').format(n)
+
+
 def _alpha(color, a):
     c = QColor(color)
     c.setAlpha(a)

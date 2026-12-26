@@ -48,7 +48,7 @@ class Volume:
 
     @staticmethod
     def get():
-        """Returns (percent 0-100, muted)."""
+        """Returns (percent 0-100, muted), None when it cannot be read."""
         try:
             out = subprocess.run(['wpctl', 'get-volume', Volume.SINK], capture_output=True,
                                  text=True, timeout=2).stdout
@@ -64,31 +64,42 @@ class Volume:
             m = re.search(r'(\d+)%', out)
             mute = subprocess.run(['pactl', 'get-sink-mute', '@DEFAULT_SINK@'], capture_output=True,
                                   text=True, timeout=2, env=env).stdout
-            return (int(m.group(1)) if m else 0), 'yes' in mute
+            return (int(m.group(1)), 'yes' in mute) if m else None
         except Exception:
-            return 0, False
+            return None
+
+    @staticmethod
+    def _order(*cmds):
+        """True when the sound server took every command."""
+        try:
+            return all(subprocess.run(c, timeout=2).returncode == 0 for c in cmds)
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     @staticmethod
     def set(percent):
+        """Returns the level that was set; raises when there is no sound server."""
         percent = max(0, min(100, int(percent)))
-        try:
-            subprocess.run(['wpctl', 'set-volume', Volume.SINK, f'{percent / 100:.2f}'], timeout=2)
-            subprocess.run(['wpctl', 'set-mute', Volume.SINK, '0'], timeout=2)
-        except Exception:
-            subprocess.run(['pactl', 'set-sink-volume', '@DEFAULT_SINK@', f'{percent}%'], timeout=2)
+        if not (Volume._order(['wpctl', 'set-volume', Volume.SINK, f'{percent / 100:.2f}'],
+                              ['wpctl', 'set-mute', Volume.SINK, '0'])
+                or Volume._order(['pactl', 'set-sink-volume', '@DEFAULT_SINK@', f'{percent}%'],
+                                 ['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '0'])):
+            raise RuntimeError('the volume cannot be set')
         return percent
 
     @staticmethod
     def step(delta):
-        v, _ = Volume.get()
-        return Volume.set(v + delta)
+        now = Volume.get()
+        if now is None:     # from an unknown level it would jump
+            raise RuntimeError('the volume cannot be read')
+        return Volume.set(now[0] + delta)
 
     @staticmethod
     def toggle_mute():
-        try:
-            subprocess.run(['wpctl', 'set-mute', Volume.SINK, 'toggle'], timeout=2)
-        except Exception:
-            subprocess.run(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', 'toggle'], timeout=2)
+        """Returns the same as get(), None when it could not be done."""
+        if not (Volume._order(['wpctl', 'set-mute', Volume.SINK, 'toggle'])
+                or Volume._order(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', 'toggle'])):
+            return None
         return Volume.get()
 
 
@@ -128,7 +139,7 @@ class VolumeWatcher(QObject):
                     if "'change' on sink #" not in line and "on server" not in line:
                         continue
                     now = self._read()
-                    if now[0] == last[0] and now[1] != last[1]:
+                    if now[0] == last[0] and now[1] != last[1] and now[1] and last[1]:
                         self.changed.emit(*now[1])
                     last = now
                 self._proc.wait()

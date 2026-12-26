@@ -205,11 +205,13 @@ class Transport:
         self.volume, self.mute = 0, False
         self.failed = False
         self.pending = False        # a file the player has not taken yet: what it tells is of the one before
+        self.holding = False        # told to pause, and the player has not said so yet
 
     # from the phone
     def set_uri(self, uri, metadata):
         with self.lock:
             again = self.state in (PLAYING, LOADING)
+            self.pending, self.holding = True, False
             self.uri, self.metadata = uri, metadata
             self.position = self.duration = 0.0
             self.failed = False
@@ -223,11 +225,13 @@ class Transport:
         with self.lock:
             if not self.uri:
                 raise Refused(701, 'Transition not available')
-            if self.state in (PLAYING, LOADING):
+            going = self.state in (PLAYING, LOADING)
+            if going and not self.holding:
                 return
-            paused, self.state = self.state == PAUSED, LOADING
-            self.failed = False
-            self.pending = not paused
+            paused, self.state = going or self.state == PAUSED, LOADING
+            self.failed = self.holding = False
+            if not paused:
+                self.pending = True
             item = {'url': self.uri, **describe(self.metadata)}
         self.changed('AVTransport')
         self.order('pause', False) if paused else self.order('load', item)
@@ -237,10 +241,11 @@ class Transport:
             return
         if self.state not in (PLAYING, LOADING):
             raise Refused(701, 'Transition not available')
+        self.holding = True
         self.order('pause', True)
 
     def stop(self):
-        if self.state in (PLAYING, LOADING, PAUSED):
+        if self.state in (PLAYING, LOADING, PAUSED) or self.pending:
             self.order('stop', None)
 
     def seek(self, unit, target):
@@ -507,7 +512,9 @@ class Renderer:
         return int(self.transport.mute),
 
     def SetMute(self, given):
-        self.transport.order('mute', given['DesiredMute'].strip().lower() in ('1', 'true', 'yes'))
+        mute = given['DesiredMute'].strip().lower() in ('1', 'true', 'yes')
+        self.transport.order('mute', mute)
+        self.transport.sound(self.transport.volume, mute)
 
     def GetProtocolInfo(self, _):
         return '', PROTOCOLS

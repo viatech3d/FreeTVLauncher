@@ -57,6 +57,7 @@ BUTTON_KEYS = {
     8: Qt.Key.Key_HomePage,
     9: Qt.Key.Key_S,
 }
+DPAD_KEYS = {'UP': Qt.Key.Key_Up, 'DOWN': Qt.Key.Key_Down, 'LEFT': Qt.Key.Key_Left, 'RIGHT': Qt.Key.Key_Right}
 REPEAT_DELAY = 0.40
 REPEAT_RATE = 0.11
 DEADZONE = 0.5
@@ -166,7 +167,9 @@ class Gamepad(QObject):
         try:
             for ev in pygame.event.get():
                 if ev.type == getattr(pygame, 'JOYDEVICEREMOVED', -1):
-                    raise pygame.error('device removed')
+                    if ev.instance_id == self.js.get_instance_id():
+                        raise pygame.error('device removed')
+                    self._opened.clear()        # another pad: the numbers of the rest change
             active = QApplication.activeWindow() is not None and (self.L.inputs_enabled or self.L.game_menu.isVisible())
             # buttons: press/release edges
             semantic = self._held()
@@ -183,9 +186,12 @@ class Gamepad(QObject):
                     self._post(keys[b], False)
             self._held_buttons = set(names)
             self._combo(semantic, time.monotonic())
-            # direction: hat or left stick
+            # direction: d-pad (buttons in some pads, a hat in others) or left stick
             d = None
-            if self.js.get_numhats() > 0:
+            if self.gc:
+                d = next((key for name, key in DPAD_KEYS.items()
+                          if self.gc.get_button(getattr(pygame, f'CONTROLLER_BUTTON_DPAD_{name}'))), None)
+            if d is None and self.js.get_numhats() > 0:
                 hx, hy = self.js.get_hat(0)
                 if hx:
                     d = Qt.Key.Key_Right if hx > 0 else Qt.Key.Key_Left

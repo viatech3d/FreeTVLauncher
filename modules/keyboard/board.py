@@ -15,13 +15,14 @@ LETTERS = {
 }
 LANGUAGES = {
     'de': ('qwertz', None, None),
-    'fr': ('azerty', None, 'éèàçùâêîôû'),
+    'fr': ('azerty', None, 'éèàçùâêîôûëïœ'),
     'es': ('qwerty', 'ñ', 'áéíóúü¿¡'),
     'it': ('qwerty', None, 'àèéìòù'),
 }
 SYMBOLS = ('1234567890', '@#€$%&-+()', '*"\':;!?=/_')
-EXTRA = '[]{}<>\\|^~'
+EXTRA = '[]{}<>\\|^~`'
 NUMBERS = ('123', '456', '789', '-0.')
+NEW_LINES = dict.fromkeys(map(ord, '\n\r\u2028\u2029'), ' ')
 
 # password-like purpose and hints of the text-input protocol
 PURPOSE_DIGITS, PURPOSE_NUMBER, PURPOSE_PHONE = 2, 3, 4
@@ -40,11 +41,14 @@ class Key:
 
 class Board:
     def __init__(self, language):
-        self.layout, self.extra_letter, self.accents = LANGUAGES.get(language, ('qwerty', None, None))
+        self.set_language(language)
         self.purpose = 0
         self.hint = 0
         self.preview = ('', '')     # text before and after the cursor
         self.reset()
+
+    def set_language(self, language):
+        self.layout, self.extra_letter, self.accents = LANGUAGES.get(language, ('qwerty', None, None))
 
     def reset(self):
         numeric = self.purpose in (PURPOSE_DIGITS, PURPOSE_NUMBER, PURPOSE_PHONE)
@@ -75,7 +79,8 @@ class Board:
             rows.append([Key('enter', icon='check', width=4.5)])
             return rows
         if self.page == 'symbols':
-            texts = list(SYMBOLS) + [self.accents or EXTRA]
+            accents = self.accents or ''
+            texts = [*SYMBOLS, *filter(None, [accents.upper() if self.shift else accents]), EXTRA]
             rows = [[Key('text', c) for c in row] for row in texts]
             switch = Key('page', 'letters', 'ABC', width=1.5)
         else:
@@ -134,6 +139,9 @@ class Board:
             self.shift = not self.shift
         elif key.action == 'page':
             self.page = key.value
+            # on the key that goes back: another OK must not type what took its place
+            self.row, self.col = next((r, c) for r, row in enumerate(self.rows())
+                                      for c, k in enumerate(row) if k.action == 'page')
         else:
             if key.action == 'text':
                 self.shift = False
@@ -141,6 +149,15 @@ class Board:
         return None
 
     # ------------------------------------------------------------------ drawing
+    @staticmethod
+    def _shown(metrics, before, after, room):
+        """The text in one line, cut at the ends so that the cursor is always seen."""
+        before, after = before.translate(NEW_LINES), after.translate(NEW_LINES)
+        left = max(room / 2, room - metrics.horizontalAdvance(before + '||'))    # one to spare: widths are rounded
+        after = metrics.elidedText(after, Qt.TextElideMode.ElideRight, int(left))
+        left = room - metrics.horizontalAdvance('|' + after)
+        return metrics.elidedText(before, Qt.TextElideMode.ElideLeft, int(left)) + '|' + after
+
     def paint(self, p: QPainter, width, height, scale):
         sc = scale
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
@@ -153,10 +170,9 @@ class Board:
             before, after = '•' * len(before), '•' * len(after)
         p.setFont(font(sc(30)))
         p.setPen(theme.TEXT)
-        text = before + '|' + after
         room = width - sc(240)
-        shown = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideLeft, int(room))
-        p.drawText(QRectF(sc(120), sc(8), room, sc(56)), Qt.AlignmentFlag.AlignCenter, shown)
+        p.drawText(QRectF(sc(120), sc(8), room, sc(56)), Qt.AlignmentFlag.AlignCenter,
+                   self._shown(p.fontMetrics(), before, after, room))
 
         rows = self.rows()
         self.focused()

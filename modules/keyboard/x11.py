@@ -8,6 +8,7 @@ Wayland keyboard is asked to open.
 
 It also closes when the focused window changes, and after a while unused.
 """
+import signal
 import sys
 
 from modules.keyboard import request
@@ -30,27 +31,37 @@ class Session:
         self.display, self.board, self.close = display, board, close
         self.typed, self.cursor = '', 0
         self.held = set()
+        self.entered = False        # Enter was sent: only its release is awaited
+        self.leaving = False        # a real keyboard is being used
 
-    def key(self, pressed, sym):
-        """True if the keyboard must be drawn again."""
+    def key(self, pressed, sym, raw=None):
+        """True if the keyboard must be drawn again. `raw` is the key as it came."""
         if not pressed:
             # closing on release leaves nothing of the key for the application
-            if sym in self.held and sym in BACK:
+            if sym in self.held and (sym in BACK or self.entered and sym in OK):
                 self.close()
             self.held.discard(sym)
             return False
+        repeated = sym in self.held
         self.held.add(sym)
+        if self.entered:
+            return False
+        if self.leaving or not (sym in ARROWS or sym in OK or sym in BACK or sym in MENU or sym == BACKSPACE):
+            self.leaving = True
+            self.display.pass_on(raw)
+            self.close()
+            return False
         if sym in ARROWS:
             self.board.move(*ARROWS[sym])
         elif sym in OK:
+            # held, OK only repeats the keys that move or delete
+            if repeated and self.board.focused().action not in ('backspace', 'left', 'right'):
+                return False
             key = self.board.press()
             if key:
                 self._type(key.action, key.value)
         elif sym == BACKSPACE:
             self._type('backspace')
-        elif sym not in BACK and sym not in MENU:
-            self.close()            # a real keyboard is being used
-            return False
         return True
 
     def _type(self, action, value=''):
@@ -68,7 +79,7 @@ class Session:
             elif action == 'right':
                 self.cursor = min(len(t), c + 1)
             else:
-                self.close()
+                self.entered = True
         self.board.preview = (self.typed[:self.cursor], self.typed[self.cursor:])
 
 
@@ -123,9 +134,9 @@ def main():
     idle.start(IDLE_MS)
 
     def read():
-        for pressed, sym in display.events():
+        for pressed, sym, raw in display.events():
             idle.start(IDLE_MS)
-            if session.key(pressed, sym):
+            if session.key(pressed, sym, raw):
                 panel.update()
 
     notifier = QSocketNotifier(display.fileno(), QSocketNotifier.Type.Read)
@@ -135,12 +146,25 @@ def main():
     poll.timeout.connect(read)
     poll.start(30)
     watch = QTimer()
-    watch.timeout.connect(lambda: display.focus() != focus and app.quit())
+    # not with a key down: the new window would receive it, repeating
+    watch.timeout.connect(lambda: display.focus() != focus and not session.held and app.quit())
     watch.start(500)
 
-    panel.show()
-    app.exec()
-    display.close()
+    # However it ends, the key map has to be given back. The launcher ends it with
+    # SIGTERM; PyQt would abort at an error in a timer.
+    def failed(*error):
+        sys.__excepthook__(*error)
+        app.quit()
+    sys.excepthook = failed
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, lambda *_: app.quit())
+    try:
+        panel.show()
+        app.exec()
+        panel.hide()
+        app.processEvents()
+    finally:
+        display.close()
 
 
 if __name__ == '__main__':

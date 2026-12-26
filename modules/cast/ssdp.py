@@ -114,6 +114,7 @@ class Announcer:
         except OSError:
             self._sock.close()
             raise
+        self._wake = socket.socketpair()        # stop() is called from the screen: it does not wait
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -150,15 +151,15 @@ class Announcer:
         told, looked = 0.0, None
         while not self._stop.is_set():
             now = time.monotonic()
-            again = self._again.is_set()
-            if again or looked is None or now - looked >= INTERFACES_S:
-                looked = now
-                self._again.clear()
-                if self._join() or again or now - told >= ALIVE_S:
-                    told = now
-                    self._tell()
             try:
-                if select.select([self._sock], [], [], 0.5)[0]:
+                if self._again.is_set() or looked is None or now - looked >= INTERFACES_S:
+                    new = self._join()
+                    looked = now
+                    if new or self._again.is_set() or now - told >= ALIVE_S:
+                        told = now
+                        self._again.clear()
+                        self._tell()
+                if self._sock in select.select([self._sock, self._wake[0]], [], [], 0.5)[0]:
                     self._answer(*self._sock.recvfrom(2048))
             except OSError as e:
                 print(f'[cast] search: {e}')
@@ -173,6 +174,8 @@ class Announcer:
 
     def stop(self):
         self._stop.set()
+        self._wake[1].send(b'.')
         self._thread.join(2)
         self._tell(alive=False)
-        self._sock.close()
+        for s in (self._sock, *self._wake):
+            s.close()

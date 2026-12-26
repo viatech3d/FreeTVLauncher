@@ -9,6 +9,7 @@ import ctypes.util
 import gzip
 import hashlib
 import os
+import re
 import shlex
 import struct
 import zipfile
@@ -16,7 +17,7 @@ import zlib
 from pathlib import Path
 
 from modules.i18n import tr
-from modules.games import paths
+from modules.games import discs, paths
 
 # Keys for the save states, as (key code, name). One key does one thing: with a
 # combo such as Shift+F1 some emulators also see F1 alone, and load while saving.
@@ -151,6 +152,14 @@ class Emulator:
 
     def slot_args(self, slot):
         """Command line arguments that start the game on a state slot."""
+        return []
+
+    def own_states(self, home, path):
+        """Command line arguments for a game whose save states need a folder of their own, made here."""
+        return []
+
+    def states_to_copy(self, home, path):
+        """[(file, its copy)] that own_states has yet to make: they take a while."""
         return []
 
     def state_file(self, home, game, slot):
@@ -352,12 +361,56 @@ class Flycast(Emulator):
             args += ['-config', f'config:Dreamcast.{key}={saves / sub}']
         return {'ini': {}, 'args': args, 'rw': [saves], 'ro': [], 'make': [saves / s for s in ('saves', 'vmu', 'states')]}
 
+    def _states_dir(self, home, path):
+        """It names the states after the file, and many games are in one called disc.gdi: those
+        have a folder each, called as the one of the game and told apart by where it is."""
+        states, folder = paths.saves_dir(home, self) / 'states', Path(path).parent
+        if discs.track(path)[0].lower() not in discs.NO_NAME:
+            return states
+        place = hashlib.sha1(os.fsencode(folder)).hexdigest()[:10]
+        return states / f'{folder.name[:50]}-{place}'
+
+    def _older_dirs(self, home, path):
+        """Where the states of a game may be from before it had that folder, the latest first."""
+        states, folder = paths.saves_dir(home, self) / 'states', Path(path).parent
+        name = folder.name
+        if re.fullmatch(r'(dis[ck]|cd)[ _-]*\d+', name, re.I):          # Game/Disc 1/disc.gdi
+            name = f'{folder.parent.name} - {name}'
+        return [states / name, states] if name else [states]
+
+    def _state_names(self, path):
+        # it counts the slots from 0
+        return [f"{Path(path).stem}{f'_{n}' if n else ''}.state" for n in range(self.slots)]
+
+    def states_to_copy(self, home, path):
+        shared, own = paths.saves_dir(home, self) / 'states', self._states_dir(home, path)
+        if own == shared:
+            return []
+        out = []
+        for name in self._state_names(path):
+            if not (own / name).exists():
+                old = next((d / name for d in self._older_dirs(home, path) if (d / name).is_file()), None)
+                if old:
+                    out.append((old, own / name))
+        return out
+
+    def own_states(self, home, path):
+        own = self._states_dir(home, path)
+        if own == paths.saves_dir(home, self) / 'states':
+            return []
+        own.mkdir(parents=True, exist_ok=True)
+        for old, new in self.states_to_copy(home, path):
+            paths.write_whole(new, old.read_bytes(), like=old)
+        return ['-config', f'config:Dreamcast.SavestatePath={own}']
+
     def slot_args(self, slot):
         return ['-config', f'config:Dreamcast.SavestateSlot={slot - 1}']
 
     def state_file(self, home, game, slot):
-        number = f'_{slot - 1}' if slot > 1 else ''             # it counts the slots from 0
-        return _existing(paths.saves_dir(home, self) / 'states' / f"{Path(game['path']).stem}{number}.state")
+        name = self._state_names(game['path'])[slot - 1]
+        own = self._states_dir(home, game['path'])
+        older = [] if own == paths.saves_dir(home, self) / 'states' else self._older_dirs(home, game['path'])
+        return next(filter(None, (_existing(d / name) for d in [own, *older])), None)
 
     def resume_args(self, state):
         return ['-config', f"config:Dreamcast.AutoLoadState={'yes' if state else 'no'}"]
@@ -820,8 +873,8 @@ def n64_checksum(path):
         if key not in _checksums:
             _checksums[key] = _n64_md5(_read_rom(Path(path)))
         return _checksums[key]
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-        return ''
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):
+        return ''                               # a zip that is damaged or has a password, too
 
 
 def _read_rom(path):

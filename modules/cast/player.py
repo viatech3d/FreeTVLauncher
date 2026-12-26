@@ -103,7 +103,7 @@ class Player(QWidget):
     closed = pyqtSignal()
     changed = pyqtSignal()              # state, position or duration
     failed = pyqtSignal()
-    _told = pyqtSignal(int, str)        # from mpv's thread: which file, how it ended
+    _told = pyqtSignal(int, str, int)   # from mpv's thread: which file, how it ended, which one of its list
 
     def __init__(self, parent, scale):
         super().__init__(parent)
@@ -135,6 +135,8 @@ class Player(QWidget):
         self.position = self.duration = 0.0
         self.paused = False
         self._seen = {}
+        self._loaded = False
+        self._start_at = None           # a jump asked for before it was loaded
 
     @property
     def playing(self):
@@ -170,7 +172,10 @@ class Player(QWidget):
             self.show_bar()
 
     def seek(self, position):
-        if self.mpv and self.state in ('playing', 'paused') and self.kind != 'image':
+        if self.mpv and self.state != 'stopped' and self.kind != 'image':
+            if self.state == 'loading' and not self._loaded:
+                self._start_at = position
+                return
             limit = max(0.0, self.duration - 1) if self.duration else position
             self.position = max(0.0, min(position, limit))
             self._seen['time-pos'] = self.position
@@ -209,11 +214,12 @@ class Player(QWidget):
             def ended(event):
                 data = event.as_dict()
                 reason = data.get('reason', b'')
-                self._told.emit(self._number, reason.decode() if isinstance(reason, bytes) else str(reason))
+                self._told.emit(self._number, reason.decode() if isinstance(reason, bytes) else str(reason),
+                                data.get('playlist_entry_id') or 0)
 
             @self.mpv.event_callback('file-loaded')
             def loaded(_):
-                self._told.emit(self._number, 'loaded')
+                self._told.emit(self._number, 'loaded', 0)
             self.surface = Surface(self.mpv, self)
             self.surface.setGeometry(self.rect())
             self.surface.lower()
@@ -241,7 +247,7 @@ class Player(QWidget):
         if self.state == 'stopped':
             return
         seen = self._seen
-        self.position = float(seen.get('time-pos') or 0.0)
+        self.position = float(seen.get('time-pos') or self._start_at or 0.0)
         self.duration = float(seen.get('duration') or 0.0)
         self.paused = bool(seen.get('pause'))
         # the last picture of the one before would stay behind the music
@@ -261,15 +267,26 @@ class Player(QWidget):
         self.bar.update()
         self.changed.emit()
 
-    def _on_end(self, number, reason):
+    def _on_end(self, number, reason, entry=0):
         if number != self._number or reason not in ('eof', 'error', 'loaded'):
             return                      # of the one before, or asked for
         if reason == 'loaded':
             # what is the same as in the one before is not told again
             for name in ('duration', 'video-format', 'media-title'):
                 self._seen[name] = getattr(self.mpv, name.replace('-', '_'))
+            if not self.kind and any(t.get('image') and t.get('selected') and not t.get('albumart')
+                                     for t in self.mpv.track_list):
+                self.kind = 'image'
+            self._loaded = True
             self._read()
+            if self._start_at is not None:
+                start, self._start_at = self._start_at, None
+                self.seek(start)
             return
+        if entry:
+            entries = [e.get('id') for e in self.mpv.playlist]
+            if entry not in entries or entry != entries[-1]:
+                return                  # of the one before, or a list with more to play
         if reason == 'error':
             print('[cast] it cannot be played')
             self.failed.emit()
@@ -312,6 +329,8 @@ class Player(QWidget):
         elif key in PAUSE_KEYS:
             if not ev.isAutoRepeat():
                 self.set_paused(not self.paused if key != Qt.Key.Key_MediaPause else True)
+        elif self.state == 'loading':
+            self.show_bar()             # jumps would pile up
         elif key in (Qt.Key.Key_Left, Qt.Key.Key_MediaPrevious):
             self.seek(self.position - JUMP_S)
         elif key in (Qt.Key.Key_Right, Qt.Key.Key_MediaNext):

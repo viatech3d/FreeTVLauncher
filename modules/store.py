@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import time
 import urllib.request
+import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -63,13 +64,15 @@ def appstream_dir():
 
 
 def refresh_appstream():
-    """Add Flathub for this user if needed and fetch its catalogue when old."""
+    """Add Flathub for this user if needed and fetch its catalogue when old.
+    True when it was asked for."""
     folder = appstream_dir()
     stamp = folder / 'appstream.xml.gz' if folder else None
     if stamp and stamp.exists() and time.time() - stamp.stat().st_mtime < MAX_AGE_S:
-        return
+        return False
     _flatpak('remote-add', '--user', '--if-not-exists', REMOTE, REMOTE_URL)
     _flatpak('update', '--user', '--appstream', REMOTE, timeout=300)
+    return True
 
 
 def section_of(categories):
@@ -137,7 +140,7 @@ def load_catalog(lang):
         try:
             with gzip.open(folder / 'appstream.xml.gz') as stream:
                 apps = parse_catalog(stream, lang)
-        except (OSError, ET.ParseError) as e:
+        except (OSError, EOFError, zlib.error, ET.ParseError) as e:
             print(f'[store] catalogue: {e}')
     return with_vacuumtube(apps)
 
@@ -152,15 +155,22 @@ def icon_path(app_id):
     return None
 
 
-def ranking(cache_dir):
-    """{app id: installs last month} from Flathub, cached for a day."""
+def saved_ranking(cache_dir):
+    """(ranking, age in seconds) of the last one fetched, or ({}, ...)."""
     cache = Path(cache_dir) / 'store_ranking.json'
-    saved, age = {}, MAX_AGE_S
     try:
         saved = json.loads(cache.read_text(encoding='utf-8'))
         age = time.time() - cache.stat().st_mtime
     except (OSError, ValueError):
-        pass
+        return {}, MAX_AGE_S
+    if not isinstance(saved, dict):
+        return {}, MAX_AGE_S
+    return {k: v for k, v in saved.items() if isinstance(v, int)}, age
+
+
+def ranking(cache_dir):
+    """{app id: installs last month} from Flathub, cached for a day."""
+    saved, age = saved_ranking(cache_dir)
     if saved and age < MAX_AGE_S:
         return saved
     ranks = {}
@@ -169,10 +179,13 @@ def ranking(cache_dir):
             with _open(RANKING_URL.format(category)) as response:
                 for hit in json.load(response)['hits']:
                     ranks[hit['app_id']] = int(hit.get('installs_last_month') or 0)
-        cache.write_text(json.dumps(ranks), encoding='utf-8')
     except Exception as e:
         print(f'[store] ranking: {e}')
         return saved
+    try:
+        (Path(cache_dir) / 'store_ranking.json').write_text(json.dumps(ranks), encoding='utf-8')
+    except OSError as e:
+        print(f'[store] ranking not saved: {e}')
     return ranks
 
 
@@ -207,9 +220,12 @@ def desktop_path():
 
 
 def installed():
-    """{app id: 'user' | 'system' | 'release'}."""
+    """{app id: 'user' | 'system' | 'release'}. Raises when flatpak cannot tell."""
     found = {}
-    for line in _flatpak('list', '--app', '--columns=application,installation', timeout=30).stdout.splitlines():
+    listed = _flatpak('list', '--app', '--columns=application,installation', timeout=30)
+    if listed.returncode != 0:
+        raise OSError(f'flatpak list: {listed.stderr.strip()[-200:]}')
+    for line in listed.stdout.splitlines():
         parts = line.split('\t')
         if len(parts) == 2 and found.get(parts[0]) != 'user':
             found[parts[0]] = parts[1]
@@ -259,12 +275,14 @@ def _install_release(on_percent, arch=None):
         if asset.get('digest') != f'sha256:{digest.hexdigest()}':
             raise ValueError('checksum mismatch')
         part.chmod(0o755)
+        _write_desktop()            # before: without it the app would be there and could not be opened
         os.replace(part, target)
-        _write_desktop()
         return True
     except Exception as e:
         print(f'[store] {name}: {e}')
         part.unlink(missing_ok=True)
+        if not target.exists():
+            desktop_path().unlink(missing_ok=True)
         return False
 
 

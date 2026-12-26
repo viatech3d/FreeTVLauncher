@@ -38,6 +38,7 @@ If you enjoy this project, you can support it on
 - Home screen with app rows, search and an app picker (`.desktop`, Flatpak, Snap)
 - Store with apps from Flathub, installed without a password
 - YouTube recommendations and subscriptions on the home screen
+- Weather of a city next to the clock, with a forecast
 - Cast from the phone: YouTube, and videos, photos and music over DLNA
 - Several apps open at once, as on a TV
 - Wallpaper and screensaver: color, photos, online photos or video
@@ -144,6 +145,9 @@ Apps are shown in rows. The ones open are in the first row: OK returns to them.
 - **Rows**: choose them in Settings > Home screen.
 - **Covers**: edit the app and pick a picture, or download one from
   [SteamGridDB](https://www.steamgriddb.com).
+- **Weather**: next to the clock here and on the screensaver, and in the quick settings, with a
+  page of the next hours and days. Without connection the last data stays for up to 3 hours,
+  then it is hidden.
 
 Search finds your apps:
 
@@ -224,7 +228,7 @@ The gear on the home screen opens the settings. `S` or Start opens the quick one
 | YouTube | Home screen rows |
 | Cast from the phone | What phones can send, name of the TV |
 | Apps | Add, edit and remove apps, categories, covers |
-| Home screen | Rows, clock, sounds |
+| Home screen | Rows, clock, weather, sounds |
 | Wallpaper | Color, photo, slideshow, online photos, video |
 | Screensaver | When it starts and what it shows |
 | Display and sound | Resolution, refresh rate, audio output |
@@ -232,6 +236,9 @@ The gear on the home screen opens the settings. `S` or Start opens the quick one
 | System | Updates, language, parental control, kiosk lock, power, backup |
 
 ![System settings](screenshots/system.jpg)
+
+**Weather**: choose a city in **Settings > Home screen > Weather**, where you can also change or
+remove it and pick ºC or ºF. It is off until you choose one; your location is not detected.
 
 When nobody is using the TV, the screensaver starts and later the computer sleeps, never
 during playback (30 minutes by default, needs `--system`). It wakes up in the launcher: the
@@ -255,8 +262,38 @@ OK opens it, Right dismisses it. Everything else is only shown for a moment.
 Settings > System > Parental control. Choose a PIN and a security question, used if you
 forget it.
 
-The PIN is asked at power-on, to install or remove apps, to enter desktop mode and to turn
-off the kiosk lock.
+The PIN is asked at power-on, to install or remove apps, to enter desktop mode, to turn
+off the kiosk lock, to restore a backup and to reset the settings.
+
+After 5 wrong PINs in a row there is a wait of 30 seconds, then 1 minute, 5 minutes and, from
+the 8th on, 15 minutes. The right PIN starts the count again. The security question has its own
+count, with the same waits. Restarting the computer does not skip a wait: it begins again.
+
+If you remember neither the PIN nor the answer, or the TV says that the saved PIN is damaged,
+remove it from another computer over SSH, with the user of the TV:
+
+```bash
+systemctl --user stop freetvlauncher
+rm -f ~/.config/FreeTVLauncher/parental_control.json ~/.config/FreeTVLauncher/parental_control.bak.json ~/.config/FreeTVLauncher/parental_attempts.json
+systemctl --user start freetvlauncher
+```
+
+Remove the three files: with only the first one gone, the PIN comes back from its copy. Then
+choose a new PIN in Settings. Apps and settings are kept.
+
+SSH has to be on beforehand (`sudo apt install openssh-server`). Without it, start the computer
+once in a text console, with a keyboard:
+
+1. Restart it: **Restart** on the damaged data screen, or the power button on the PIN screen.
+2. Open the GRUB menu while it starts: Esc with UEFI, Shift with BIOS.
+3. On the first entry press `e`. At the end of the line that starts with `linux`, add a space
+   and `systemd.unit=multi-user.target` (GRUB uses the US keyboard layout). It only lasts for
+   that start.
+4. Press Ctrl+X or F10 and log in with the user of the TV.
+5. Run the same `rm -f`, without the `systemctl` commands, and then `sudo reboot`.
+
+Installed without `--kiosk` or `--system`, close the launcher and open it again instead of the
+two `systemctl` commands.
 
 ## Desktop mode and kiosk lock
 
@@ -353,6 +390,10 @@ Settings stay in `~/.config/FreeTVLauncher/`.
   They use an unofficial API and can be turned off.
 - With Cast from the phone on, any device of your home network can send to the TV. It opens
   TCP port 48010 and answers on UDP 1900, only to private addresses. Off by default.
+- Only if you use the weather, Open-Meteo gets the text you search, the language, the
+  coordinates of the city rounded to 2 decimals, the name "FreeTVLauncher" and your IP address.
+  According to [its terms](https://open-meteo.com/en/terms), it keeps logs with the IP address
+  and the coordinates for 90 days.
 - `--system` installs a service that reads the remote and the keyboard. It stores and
   sends nothing.
 - It also installs a polkit rule that lets your user start the system upgrade without a
@@ -390,5 +431,10 @@ If FreeTVLauncher is useful to you, you can buy me a coffee:
 ## License
 
 MIT, see [LICENSE](LICENSE). Roboto and Material Icons are under Apache 2.0.
+
+Weather data by [Open-Meteo](https://open-meteo.com/), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the launcher rounds and converts the
+temperatures. Place names by [GeoNames](https://www.geonames.org/). The free Open-Meteo service is
+for non-commercial use only.
 
 FreeTVLauncher is not affiliated with Google. Names and trademarks belong to their owners.

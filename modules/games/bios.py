@@ -8,6 +8,7 @@ are called; a zip is searched through, zips inside it too.
 import io
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 from modules.games import paths
@@ -74,13 +75,19 @@ def keep(store, emu, name, data):
         return None
     if not name or name.startswith('.'):
         return None
-    dest = own_dir(store, emu)
+    return place(own_dir(store, emu), name, data)
+
+
+def place(dest, name, data):
+    """Save a BIOS in a folder without replacing another of the same name. The name it got."""
     dest.mkdir(parents=True, exist_ok=True)
     target, n = dest / name, 1
-    while target.exists() and target.read_bytes() != data:      # same name, another BIOS
+    # same name, another BIOS (not this one cut short by a full disk)
+    while target.exists() and not data.startswith(target.read_bytes()):
         n += 1
         target = dest / f'{Path(name).stem}-{n}{Path(name).suffix}'
-    target.write_bytes(data)
+    if not target.exists() or target.stat().st_size != len(data):
+        paths.write_whole(target, data)
     return target.name
 
 
@@ -98,7 +105,7 @@ def _from_zip(store, emu, z, nested=False):
                 saved = keep(store, emu, name, z.read(info))
                 if saved:
                     kept.append(saved)
-        except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as e:
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError) as e:
             print(f'[games] BIOS, {name} in zip: {e}')          # damaged or with a password
     return kept
 

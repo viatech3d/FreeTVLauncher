@@ -9,6 +9,7 @@ Progress of the long actions: percent done and minutes left.
 import os
 import pty
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -81,16 +82,23 @@ def run(cmd, on_output, timeout, **popen):
         # a terminal for its output only: with a session of its own and no
         # input, nothing can sit there waiting for an answer or a password
         master, slave = pty.openpty()
-        popen.update(stdout=slave, stderr=slave, start_new_session=True)
+        popen.update(stdout=slave, stderr=slave)
     else:
         popen.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, **popen)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True, **popen)
     if master is None:
         fd = proc.stdout.fileno()
     else:
         os.close(slave)
         fd = master
-    timer = threading.Timer(timeout, proc.kill)
+
+    def kill():
+        # with what it started: pip or flatpak would go on, and this keep waiting for them
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    timer = threading.Timer(timeout, kill)
     timer.start()
     output = ''
     try:

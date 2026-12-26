@@ -10,10 +10,10 @@ from modules import i18n, store, update_progress
 from modules.i18n import tr
 from modules.atv import theme, installed_apps
 from modules.atv.theme import draw_icon, font
-from modules.atv.panel import Page, Item, PinInput
+from modules.atv.panel import Page, Item
 from modules.atv.search import norm
 from modules.atv.system_settings import Updates, _bg
-from modules.atv.settings import _check_pin
+from modules.atv.settings import _check_pin, ask_pin
 
 W = QFont.Weight
 OK_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select)
@@ -69,20 +69,59 @@ class StoreScreen(QWidget):
             return
         self.loading = True
 
-        def work():
+        def on_disk():
+            # what is already here first: the network may take minutes to answer, or to fail
+            apps = store.load_catalog(i18n.LANGUAGE) if store.appstream_dir() else None
+            return apps, store.saved_ranking(self.cache_dir)[0], self._installed()
+
+        def fresh():
+            fetched = False
             try:
-                store.refresh_appstream()
+                fetched = store.refresh_appstream()
             except Exception as e:
                 print(f'[store] refresh: {e}')
-            return store.load_catalog(i18n.LANGUAGE), store.ranking(self.cache_dir), store.installed()
+            apps = store.load_catalog(i18n.LANGUAGE) if fetched or not self.apps else None
+            return apps, store.ranking(self.cache_dir), self._installed()
+
+        def take(res):
+            def change():
+                apps, ranks, where = res
+                self.apps = apps or self.apps
+                self.ranks = ranks or self.ranks
+                self.where = self.where if where is None else where
+            if res:
+                self._keep_focus(change)
+            self.update()
+
+        def then(res):
+            take(res)
+            _bg(fresh, done)
 
         def done(res):
             self.loading = False
-            if res:
-                self.apps, self.ranks, self.where = res
-            self.update()
-        _bg(work, done)
+            take(res)
+        _bg(on_disk, then)
         self.update()
+
+    @staticmethod
+    def _installed():
+        """What is installed, or None when flatpak cannot tell."""
+        try:
+            return store.installed()
+        except Exception as e:
+            print(f'[store] installed: {e}')
+            return None
+
+    def _keep_focus(self, change):
+        """Run `change`, which may reorder or empty the list, with the focus on the same app."""
+        res = self.results()
+        focused = res[self.idx]['id'] if self.zone == 'grid' and self.idx < len(res) else None
+        change()
+        ids = [a['id'] for a in self.results()]
+        if focused in ids:
+            self.idx = ids.index(focused)
+        elif not ids:
+            self.zone, self.idx = 'tabs', 0
 
     def sections(self):
         return list(SECTION_LABELS)
@@ -111,6 +150,7 @@ class StoreScreen(QWidget):
 
         def build():
             where = self.where.get(app_id)
+            waiting = self.busy or Updates.running
             items = []
             if self.busy and self.busy[0] == app_id:
                 text = tr('Installing… {0}%') if self.busy[1] else tr('Removing… {0}%')
@@ -127,9 +167,8 @@ class StoreScreen(QWidget):
                     items.append(Item('info', tr('Installed for all users'), icon='lock'))
                 else:
                     items.append(Item('action', tr('Uninstall'), icon='delete', danger=True,
-                                      on=lambda: self._ask_uninstall(app)))
+                                      enabled=not waiting, on=lambda: self._ask_uninstall(app)))
             else:
-                waiting = self.busy or Updates.running
                 items.append(Item('action', tr('Install'), self.sizes.get(app_id) or None, icon='download',
                                   enabled=not waiting, on=lambda: self._guard(lambda: self._start(app, True))))
             if app['developer']:
@@ -146,7 +185,10 @@ class StoreScreen(QWidget):
             self.sizes[app_id] = ''
 
             def done(size):
-                self.sizes[app_id] = size or ''
+                if size:
+                    self.sizes[app_id] = size
+                else:
+                    del self.sizes[app_id]      # asked again the next time
                 self._refresh()
             _bg(lambda: store.download_size(app_id), done)
 
@@ -164,7 +206,7 @@ class StoreScreen(QWidget):
             action()
             self.L.panel.refresh()
             return None
-        self.L.panel.push(PinInput(tr('Enter PIN'), ok))
+        self.L.panel.push(ask_pin(self.L, ok))
 
     def _ask_uninstall(self, app):
         self.L.panel.confirm(tr('Uninstall {0}?').format(app['name']), None, tr('Uninstall'),
@@ -188,14 +230,20 @@ class StoreScreen(QWidget):
                 ok = store.install(app, self.job.set)
             else:
                 ok = store.uninstall(app_id, where, self.job.set)
-            return ok, store.installed()
+            return ok, self._installed()
 
         def done(res):
             self.busy = None
             self._tick.stop()
             ok = bool(res) and res[0]
-            if res:
-                self.where = res[1]
+            where = res[1] if res else None
+            if where is None:
+                where = dict(self.where)
+                if ok and installing:
+                    where[app_id] = 'release' if app['source'] == 'release' else 'user'
+                elif ok:
+                    where.pop(app_id, None)
+            self._keep_focus(lambda: setattr(self, 'where', where))
             if not ok:
                 text = tr('Could not install {0}') if installing else tr('Could not uninstall {0}')
             elif installing:
@@ -218,7 +266,7 @@ class StoreScreen(QWidget):
     # ------------------------------------------------------------------ installed entry
     @staticmethod
     def _entry(app_id):
-        return next((a for a in installed_apps.scan_installed() if a['desktop_id'] == f'{app_id}.desktop'), None)
+        return installed_apps.find_installed(f'{app_id}.desktop')
 
     def _add(self, app_id, quiet=False):
         entry = self._entry(app_id)
@@ -255,7 +303,8 @@ class StoreScreen(QWidget):
         for i, key in enumerate(self.sections()):
             text = SECTION_LABELS[key]
             if key == 'search' and self.query:
-                text = f'{text}: {self.query}'
+                text = metrics.elidedText(f'{text}: {self.query}', Qt.TextElideMode.ElideRight,
+                                          self.width() - s(96) - x - s(52))
             r = QRectF(x, s(132), metrics.horizontalAdvance(text) + s(52), s(52))
             focused = self.zone == 'tabs' and i == self.section
             p.setPen(Qt.PenStyle.NoPen)
@@ -282,6 +331,8 @@ class StoreScreen(QWidget):
                 text = tr('Loading…')
             elif self.sections()[self.section] == 'search' and not self.query:
                 text = tr('Press OK to search')
+            elif not any(a['source'] == store.REMOTE for a in self.apps.values()):
+                text = tr('Could not download the catalog')
             else:
                 text = tr('No items')
             p.setPen(theme.TEXT_2)

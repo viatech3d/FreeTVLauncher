@@ -7,6 +7,7 @@ repository it comes from. A git clone is moved to the release tag unless it has
 commits of its own; a downloaded release is overwritten with the new package. Then the installer runs
 again, and the previous version is put back if it fails.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from modules import update_progress
 
 APP_DIR = Path(__file__).resolve().parent.parent
 VERSION_FILE = APP_DIR / 'version.json'
+RECOVER = APP_DIR / 'scripts' / 'recover-update.sh'
 MANIFEST = '.release-files'
 PACKAGE_ROOT = 'freetvlauncher'
 # changes here need "install.sh --system" (sudo), which cannot run unattended
@@ -123,20 +125,23 @@ def _system_digest():
     return h.hexdigest()
 
 
-def _run_installer(*args, progress=None):
+def _run_installer(*args, progress=None, lock=None):
     # the launcher runs inside the venv; the installer wants the system Python
     env = dict(os.environ)
     venv = env.pop('VIRTUAL_ENV', None)
     if venv:
         env['PATH'] = os.pathsep.join(p for p in env.get('PATH', '').split(os.pathsep)
                                       if p != os.path.join(venv, 'bin'))
+    if lock is not None:        # held by the installer too, which may outlive the launcher
+        env['FREETVLAUNCHER_LOCK'] = str(lock)
+
     def read(output):
         percent = update_progress.parse_installer(output)
         if progress and percent:
             progress(percent)
 
     code, output = update_progress.run(['bash', str(APP_DIR / 'scripts' / 'install.sh'), *args], read,
-                                       timeout=1800, env=env)
+                                       timeout=1800, env=env, pass_fds=() if lock is None else (lock,))
     if code != 0:
         raise RuntimeError(f'installer failed: {output[-500:]}')
 
@@ -156,19 +161,48 @@ def _nothing_of_its_own(target):
     return any(_is_ancestor('HEAD', ref) for ref in ('refs/remotes/origin/main', INSTALLED_REF))
 
 
+def _undo():
+    """Put back the version before an unfinished update, if there is one. The same script
+    does it when the launcher starts, for an update cut short."""
+    r = subprocess.run(['bash', str(RECOVER), 'undo', str(APP_DIR)], capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(f'could not undo the update: {r.stderr.strip()[-500:]}')
+    if r.stdout.strip():        # it says where it kept edited files
+        print(f'[update] {r.stdout.strip()}')
+
+
+def _changed_files(*args):
+    return set(_git('diff', '--no-renames', '--name-only', '-z', *args).split('\0')) - {''}
+
+
 def _apply_git(release):
     old = _git('rev-parse', 'HEAD')
-    _git('fetch', '--quiet', '--no-tags', f"https://github.com/{release['repo']}.git",
-         f"refs/tags/{release['tag']}")
+    # a slow connection is no error, one that stopped is
+    _git('-c', 'http.lowSpeedLimit=100', '-c', 'http.lowSpeedTime=60',
+         'fetch', '--quiet', '--no-tags', f"https://github.com/{release['repo']}.git",
+         f"refs/tags/{release['tag']}", timeout=1800)
     target = _git('rev-parse', 'FETCH_HEAD^{commit}')
-    if _is_ancestor(old, target):
-        _git('merge', '--quiet', '--ff-only', target)
-    elif _nothing_of_its_own(target):
-        _git('reset', '--quiet', '--keep', target)      # fails rather than lose edited files
-    else:
+    forward = _is_ancestor(old, target)
+    if not forward and not _nothing_of_its_own(target):
         raise LocalCommits(f'{old[:7]} has commits that are not in {release["tag"]}')
-    _git('update-ref', INSTALLED_REF, target)
-    return lambda: _git('reset', '--quiet', '--keep', old)
+    edited = _changed_files('HEAD') & _changed_files(old, target)
+    if edited:                  # undoing would lose them
+        raise RuntimeError(f'edited files: {", ".join(sorted(edited)[:5])}')
+    state = APP_DIR / _git('rev-parse', '--git-path', 'freetvlauncher-update')
+    state.mkdir(exist_ok=True)
+    (state / 'commits').write_text(f'{old} {target}\n')
+    os.sync()
+    try:
+        if forward:
+            _git('merge', '--quiet', '--ff-only', target, timeout=600)
+        else:
+            _git('reset', '--quiet', '--keep', target, timeout=600)
+        _git('update-ref', INSTALLED_REF, target)
+    except Exception:
+        _undo()
+        raise
+    os.sync()
+    return _undo
 
 
 def _download(url, dest):
@@ -187,45 +221,48 @@ def _manifest(root):
     return {n for n in names if n and not Path(n).is_absolute() and '..' not in Path(n).parts}
 
 
-def _replace(src, dst):
+def _copy(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + '.new')
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    shutil.copy2(src, dst)
 
 
-def install_tree(new, backup):
-    """Copy the unpacked release `new` over the app, dropping files it no longer
-    has. Returns a function that puts the previous files back."""
+def install_tree(new, state):
+    """Move the unpacked release `new`, a folder inside `state`, over the app, dropping
+    files it no longer has. Returns a function that puts the previous files back.
+
+    All that needs room in the disk is done before the app is touched: then files are
+    only moved, and so they are to go back (scripts/recover-update.sh)."""
     files = _manifest(new)
     if 'version.json' not in files:
         raise RuntimeError('incomplete package')
     files.add(MANIFEST)
+    missing = sorted(n for n in files if not (new / n).is_file())
+    if missing:
+        raise RuntimeError(f'incomplete package: {missing[0]}')
     stale = _manifest(APP_DIR) - files
-    saved, added = [], []
-
-    def undo():
-        for name in saved:
-            _replace(backup / name, APP_DIR / name)
-        for name in added:
-            (APP_DIR / name).unlink(missing_ok=True)
-
+    added = []
+    for name in sorted(files | stale):
+        if (APP_DIR / name).is_file():
+            _copy(APP_DIR / name, state / 'old' / name)
+        elif name in files:
+            added.append(name)
+    (state / 'added').write_text(''.join(f'{name}\n' for name in added), encoding='utf-8')
+    shutil.copy2(new / 'version.json', state / 'new-version.json')
+    os.sync()
+    (state / 'ready').touch()
+    os.sync()
     try:
-        for name in sorted(files | stale):
-            dst = APP_DIR / name
-            if dst.is_file():
-                _replace(dst, backup / name)
-                saved.append(name)
-            elif name in files:
-                added.append(name)
-            if name in files:
-                _replace(new / name, dst)
-            else:
-                dst.unlink(missing_ok=True)
+        # what says which version this is, the last
+        for name in sorted(files, key=lambda n: (n == 'version.json', n)):
+            (APP_DIR / name).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(new / name, APP_DIR / name)
+        for name in stale:
+            (APP_DIR / name).unlink(missing_ok=True)
     except Exception:
-        undo()
+        _undo()
         raise
-    return undo
+    os.sync()
+    return _undo
 
 
 def _apply_package(release, tmp):
@@ -238,9 +275,16 @@ def _apply_package(release, tmp):
     _download(assets[name + '.sha256'], checksum)
     if hashlib.sha256(package.read_bytes()).hexdigest() != checksum.read_text().split()[0]:
         raise RuntimeError('checksum mismatch')
-    with tarfile.open(package) as tar:
-        tar.extractall(tmp / 'new', filter='data')
-    return install_tree(tmp / 'new' / PACKAGE_ROOT, tmp / 'backup')
+    state = APP_DIR / '.update'
+    shutil.rmtree(state, ignore_errors=True)        # of one that did not get to change anything
+    try:
+        with tarfile.open(package) as tar:
+            tar.extractall(state / 'new', filter='data')
+        return install_tree(state / 'new' / PACKAGE_ROOT, state)
+    except Exception:
+        if not (state / 'ready').exists():
+            shutil.rmtree(state, ignore_errors=True)
+        raise
 
 
 def install_system(progress=None):
@@ -251,16 +295,29 @@ def install_system(progress=None):
 
 def install(release, progress=None):
     """Install `release`. Returns True if the system services changed too."""
-    before = _system_digest()
-    if progress:
-        progress(0)
-    with tempfile.TemporaryDirectory(prefix='freetvlauncher-update-') as tmp:
-        undo = _apply_git(release) if is_clone() else _apply_package(release, Path(tmp))
+    lock = os.open(APP_DIR, os.O_RDONLY)        # one at a time; install.sh takes the same one
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError('another installation is running') from None
+        _undo()                 # one cut short, with the launcher still open
+        before = _system_digest()
+        if progress:
+            progress(0)
+        with tempfile.TemporaryDirectory(prefix='freetvlauncher-update-') as tmp:
+            undo = _apply_git(release) if is_clone() else _apply_package(release, Path(tmp))
         if progress:
             progress(15)        # downloaded
         try:
-            _run_installer(progress=progress)
+            _run_installer(progress=progress, lock=lock)
         except Exception:
             undo()
+            try:                # it may have changed the services and dependencies already
+                _run_installer(lock=lock)
+            except Exception as e:
+                print(f'[update] installing the previous version again: {e}')
             raise
-    return _system_digest() != before
+        return _system_digest() != before
+    finally:
+        os.close(lock)

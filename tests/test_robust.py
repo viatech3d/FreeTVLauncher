@@ -223,10 +223,13 @@ class WifiTest(unittest.TestCase):
         L = mock.MagicMock()
         listing = {'list': '*:Casa:80:WPA2\n', 'show': 'Casa\n'}
         with mock.patch.object(settings, '_run', side_effect=lambda cmd, **_: listing.get(cmd[-1]) or listing['list']), \
+                mock.patch.object(settings.sysset, '_bg', lambda work, done: done(work())), \
                 mock.patch.object(settings.QTimer, 'singleShot', side_effect=lambda ms, fn: fn()), \
                 mock.patch.object(settings.subprocess, 'Popen') as popen:
             popen.return_value.poll.return_value = popen.return_value.returncode = 4
-            settings.wifi_page(L).items[1].on()
+            page = settings.wifi_page(L)
+            L.panel.stack = [page]
+            page.items[1].on()
         L.panel.text_input.assert_called_once()
 
 

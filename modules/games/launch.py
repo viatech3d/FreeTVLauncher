@@ -1,7 +1,6 @@
 """Everything needed to start one game: the command, the emulator's files and the checks before."""
 import os
 import shlex
-import shutil
 from pathlib import Path
 
 from modules.games import bios, check, controllers, detect, discs, inifile
@@ -25,9 +24,12 @@ def sync_bios(emu, store):
     if chosen and Path(chosen).is_dir() and Path(chosen).resolve() != target.resolve():
         target.mkdir(parents=True, exist_ok=True)
         for f in emu.bios_files(chosen):
-            dest = target / f.name
-            if not dest.exists() or dest.stat().st_size != f.stat().st_size:
-                shutil.copy2(f, dest)
+            try:
+                # the files that go with a BIOS are written by the emulator: only the first time
+                if f.suffix.lower() == '.bin' or not (target / f.name).exists():
+                    bios.place(target, f.name, f.read_bytes())
+            except OSError as e:                # there may be another that works
+                print(f'[games] BIOS {f.name}: {e}')
     main = [f for f in emu.bios_files(target) if f.suffix.lower() == '.bin'] if target.is_dir() else []
     if not main:
         raise LaunchError('{0} BIOS missing', emu.platform)
@@ -84,6 +86,7 @@ def plan(game, store, resume=None):
     try:
         for folder in storage['rw'] + storage['ro'] + storage['make']:
             Path(folder).mkdir(parents=True, exist_ok=True)
+        state_args = emu.own_states(store.home, path)
         for name, text in emu.extra_files().items():
             inifile.write_keeping_backup(emu.config_dir(found.sandboxed) / name, text)
         for name, vals in updates.items():
@@ -116,7 +119,7 @@ def plan(game, store, resume=None):
     elif mappings:
         argv = ['env', 'SDL_GAMECONTROLLERCONFIG=' + mappings] + argv
     slot = resume[0] if resume else store.slot(game['path'])
-    extra = (storage['args'] + (emu.controller_args(pads, opts) if pads else []) + emu.slot_args(slot)
+    extra = (storage['args'] + state_args + (emu.controller_args(pads, opts) if pads else []) + emu.slot_args(slot)
              + emu.resume_args(resume))
     return argv + emu.command(emu.args(str(disc), values), extra)
 

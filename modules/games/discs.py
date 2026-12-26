@@ -13,7 +13,8 @@ IMAGES = ('.bin', '.img', '.iso', '.mdf', '.raw')
 SONGS = ('.wav', '.mp3', '.flac', '.ogg', '.aiff')
 SECTOR = 2352
 SYNC = b'\x00' + b'\xff' * 10 + b'\x00'            # how every raw sector of data starts
-GAP = 150                                          # sectors of silence before a song: two seconds
+NO_NAME = ('', 'game', 'disc1', 'disc', 'default')     # files that do not say which game they are
+GAP = 150                                        # sectors of silence before a song: two seconds
 _TAGGED = re.compile(r'\s*[(\[]\s*track[\s._-]*(\d{1,2})\b[^)\]]*[)\]]', re.I)
 _ENDING = re.compile(r'[\s._-]*(?<![a-z])track[\s._-]*(\d{1,2})$', re.I)
 _CUE_FILE = re.compile(r'^(\s*FILE\s+)(?:"([^"]+)"|(.+?))((?:\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF|FLAC|OGG))?\s*)$', re.I)
@@ -47,12 +48,15 @@ def read_text(path):
 
 
 def names(sheet):
-    """The files a sheet says it has, in order."""
+    """The files a sheet or a list of discs (.m3u) says it has, in order."""
     sheet = Path(sheet)
     suffix = sheet.suffix.lower()
     if suffix in ('.ccd', '.mds'):
         return [sheet.stem + ('.img' if suffix == '.ccd' else '.mdf')]
-    lines = read_text(sheet).splitlines()
+    # one full of zeros, as a power cut leaves it, names nothing
+    lines = [line for line in read_text(sheet).splitlines() if '\0' not in line]
+    if suffix == '.m3u':
+        return [line.strip() for line in lines if line.strip() and not line.startswith('#')]
     if suffix == '.gdi':
         return [m.group(1) or m.group(2) for m in map(_GDI_FILE.match, lines[1:]) if m]
     return list(dict.fromkeys(m.group(2) or m.group(3) for m in map(_CUE_FILE.match, lines) if m))

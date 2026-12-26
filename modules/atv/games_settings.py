@@ -10,7 +10,8 @@ from modules.i18n import tr
 from modules.atv.panel import Page, Item
 from modules.games import bios, biosfetch, controllers, detect, launch, playtime
 from modules.games.emulators import EMULATORS
-from modules.atv import games_look
+from modules.atv import games_look, system_settings as sysset
+from modules.atv.games_look import games_text
 
 BIOS_EXT = ('.zip', '.bin', '.rom1', '.rom2', '.erom', '.nvm', '.mec')
 
@@ -27,8 +28,7 @@ def emulator_summary(L, emu):
     found = detect.find(emu, L.gstore.emulator(emu.id).get('command'))
     if not found:
         return tr('Not installed')
-    n = _count(L, emu)
-    games = tr('{0} games').format(n) if n != 1 else tr('1 game')
+    games = games_text(_count(L, emu))
     return f'{games}  ·  {found.label()}' if found.label() else games
 
 
@@ -59,7 +59,7 @@ def games_page(L):
         return items + [
             Item('header', tr('Library')),
             Item('info', tr('Roms folder'), lambda: _short(L.gstore.home / 'roms'), icon='folder'),
-            Item('action', tr('Scan again'), tr('{0} games').format(len(L.glib.snapshot())), icon='refresh',
+            Item('action', tr('Scan again'), lambda: games_text(len(L.glib.snapshot())), icon='refresh',
                  on=L.scan_games),
             Item('action', tr('Download missing covers'), tr('From the internet'), icon='download',
                  on=L.fetch_game_covers),
@@ -148,8 +148,12 @@ def controller_page(L, emu):
             n = launch.setup_controllers(emu, L.gstore)
         except Exception as e:
             print(f'[games] controller setup: {e}')
-            n = 0
-        L.toast(tr('Controller set up') if n else tr('No controller found'), 'gamepad', 3500)
+            text = tr('Could not set up {0}').format(emu.name)
+        else:
+            missing = not n and not detect.find(emu, L.gstore.emulator(emu.id).get('command'))
+            text = tr('Controller set up') if n else \
+                tr('{0} not installed').format(emu.name) if missing else tr('No controller found')
+        L.toast(text, 'gamepad', 3500)
 
     def toggle(key, default, title, sub):
         return Item('toggle', title, sub, icon='gamepad', value=lambda: L.gstore.setting(emu.id, key, default),
@@ -183,15 +187,19 @@ def choice_page(L, emu, s):
 
 
 def program_page(L, emu):
+    def use(command):
+        L.gstore.set_command(emu.id, command)
+        L.emulators_changed()
+
     def pick(path):
-        L.gstore.set_command(emu.id, str(path))
+        use(str(path))
         L.panel.pop()
 
     return Page(tr('Use another program'), build=lambda: [
         Item('action', tr('Choose a file'), tr('An app, a script or an AppImage'), icon='folder',
              on=lambda: L.panel.push(browser_page(L, Path.home(), 'file', pick, None, tr('Choose a program')))),
         Item('action', tr('Automatic'), tr('Find it on its own'), icon='refresh',
-             on=lambda: L.gstore.set_command(emu.id, '')),
+             on=lambda: use('')),
     ])
 
 
@@ -279,13 +287,41 @@ def bios_page(L, emu):
 # ====================================================================== file browser
 def browser_page(L, start, mode, on_pick, exts=None, title=''):
     """A list of folders to walk through with the remote. mode: 'folder' or 'file'."""
-    state = {'cwd': Path(start)}
+    state = {}
     page = Page(title or tr('Choose'), desc=None)
 
+    def read(cwd):
+        """(folders outside, [(name, path, size or None if it is a folder)]); no list if it cannot be read."""
+        mounts = _mounts() if cwd == Path.home() else []
+        try:
+            entries = sorted(os.scandir(cwd), key=lambda e: e.name.lower())
+        except OSError:
+            return mounts, None
+        found = []
+        for e in entries:
+            if e.name.startswith('.'):
+                continue
+            try:
+                if e.is_dir():
+                    found.append((e.name, e.path, None))
+                elif mode == 'file' and (not exts or e.name.lower().endswith(tuple(exts))):
+                    found.append((e.name, e.path, _size_text(e)))
+            except OSError:
+                pass
+        return mounts, found
+
     def go(path):
-        state['cwd'] = Path(path)
+        cwd = Path(path)
+        asked = object()
+        state.update(cwd=cwd, asked=asked, read=None)
         page.idx = 0
         page.scroll = 0.0
+
+        def done(answer):
+            if state['asked'] is asked:         # not of a folder already left
+                state['read'] = answer or ([], None)
+                sysset._refresh_if_top(L, page)
+        sysset._bg(lambda: read(cwd), done)     # a network or sleeping disk may take long to answer
 
     def build():
         cwd = state['cwd']
@@ -295,25 +331,20 @@ def browser_page(L, start, mode, on_pick, exts=None, title=''):
             items.append(Item('action', tr('Use this folder'), _short(cwd), icon='check', on=lambda: on_pick(cwd)))
         if cwd.parent != cwd:
             items.append(Item('action', tr('Up'), _short(cwd.parent), icon='arrow_back', on=lambda: go(cwd.parent)))
-        if cwd == Path.home():
-            for extra in _mounts():
-                items.append(Item('action', extra.name, str(extra), icon='folder', on=lambda extra=extra: go(extra)))
-        try:
-            entries = sorted(os.scandir(cwd), key=lambda e: e.name.lower())
-        except OSError:
+        if state['read'] is None:
+            return items + [sysset._loading()]
+        mounts, entries = state['read']
+        for extra in mounts:
+            items.append(Item('action', extra.name, str(extra), icon='folder', on=lambda extra=extra: go(extra)))
+        if entries is None:
             return items + [Item('note', tr('Cannot open this folder'))]
-        for e in entries:
-            if e.name.startswith('.'):
-                continue
-            try:
-                if e.is_dir():
-                    items.append(Item('action', e.name, icon='folder', on=lambda p=e.path: go(p)))
-                elif mode == 'file' and (not exts or e.name.lower().endswith(tuple(exts))):
-                    items.append(Item('action', e.name, _size_text(e), icon='apps',
-                                      on=lambda p=e.path: on_pick(Path(p))))
-            except OSError:
-                pass
+        for name, path, size in entries:
+            if size is None:
+                items.append(Item('action', name, icon='folder', on=lambda p=path: go(p)))
+            else:
+                items.append(Item('action', name, size, icon='apps', on=lambda p=path: on_pick(Path(p))))
         return items
+    go(start)
     page.build = build
     page.refresh()
     return page

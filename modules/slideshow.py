@@ -33,6 +33,7 @@ except Exception:          # PyQt6 without the OpenGL widgets module
 
 PHOTO_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.bmp'}
 MAX_FILES = 5000
+MAX_PIXELS = 60_000_000   # Qt refuses to read more than 256 MB at once
 KB_MARGIN = 1.15           # canvas oversize for Ken Burns (max zoom without upscaling)
 BG_COLOR = QColor('#0E1012')
 
@@ -46,12 +47,13 @@ def scan_folders(folders, limit=MAX_FILES):
     out, seen = [], set()
     for f in folders or []:
         root = Path(os.path.expanduser(str(f)))
-        if root.is_file():
+        # os.path: a disk that went away raises in Path.is_file()
+        if os.path.isfile(root):
             if root.suffix.lower() in PHOTO_EXT and str(root) not in seen:
                 seen.add(str(root))
                 out.append(str(root))
             continue
-        if not root.is_dir():
+        if not os.path.isdir(root):
             continue
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
@@ -120,13 +122,16 @@ class Playlist:
         return len(self.items)
 
     def next(self):
-        if self.pos >= len(self.items):
-            self._scan(avoid=self.items[-1] if self.items else None)
-        if not self.items:
-            return None
-        p = self.items[self.pos]
-        self.pos += 1
-        return p
+        """Reads the disk: call it from a worker thread."""
+        for again in (False, True):
+            if again:
+                self._scan(avoid=self.items[-1] if self.items else None)
+            while self.pos < len(self.items):
+                p = self.items[self.pos]
+                self.pos += 1
+                if os.path.exists(p):       # deleted, or its disk removed, since the scan
+                    return p
+        return None
 
     def peek(self):
         return self.items[self.pos] if self.pos < len(self.items) else None
@@ -136,6 +141,11 @@ class Playlist:
 def _read(path):
     r = QImageReader(path)
     r.setAutoTransform(True)       # honour EXIF orientation
+    size, k = r.size(), 1
+    while size.width() * size.height() > MAX_PIXELS * k * k:
+        k *= 2
+    if k > 1:
+        r.setScaledSize(size / k)
     img = r.read()
     if img.isNull():
         print(f"[slideshow] cannot read {path}: {r.errorString()}")
@@ -150,6 +160,10 @@ def _is_portrait_like(img, W, H):
 
 def _scaled(img, w, h, cover):
     mode = Qt.AspectRatioMode.KeepAspectRatioByExpanding if cover else Qt.AspectRatioMode.KeepAspectRatio
+    if cover:       # only what will be seen: a very long photo would not fit in memory
+        k = min(img.width() / w, img.height() / h)
+        cw, ch = max(1, round(w * k)), max(1, round(h * k))
+        img = img.copy((img.width() - cw) // 2, (img.height() - ch) // 2, cw, ch)
     return img.scaled(max(1, int(w)), max(1, int(h)), mode, Qt.TransformationMode.SmoothTransformation)
 
 
@@ -230,6 +244,8 @@ class _SlideshowLogic:
         self.pending = None
         self.playlist = None
         self.static_path = None
+        self.fallback = None           # photo shown when there is nothing else to show
+        self._fell_back = False
         self.gen = 0
         self.loading = False
         self.want_next = False
@@ -273,8 +289,14 @@ class _SlideshowLogic:
     def configure(self, **params):
         """Live changes (interval, transition, motion…) without restarting."""
         old_interval = self.params.get('interval_ms')
+        kb = (self.cur or {}).get('kb')
+        if kb and params.get('interval_ms', old_interval) != old_interval:
+            now = self._now()               # the motion goes on from where it is
+            r = self._src_rect(self.cur, now)
+            kb.update(f0=r.width() / kb['PW'], c0=(r.center().x(), r.center().y()))
+            self.cur['t0'] = now
         self.params.update(params)
-        if self.playlist and self._hold.isActive() and self.params['interval_ms'] != old_interval:
+        if self.playlist is not None and self._hold.isActive() and self.params['interval_ms'] != old_interval:
             self._hold.start(self.params['interval_ms'])
         if not self.params.get('kenburns') and self.cur:
             self.cur['kb'] = None
@@ -282,7 +304,7 @@ class _SlideshowLogic:
         self.update()
 
     def next_now(self):
-        if self.playlist:
+        if self.playlist is not None:
             self._hold.stop()
             self._on_hold_done()
 
@@ -303,7 +325,7 @@ class _SlideshowLogic:
             return
         self._paused_total += self._clock.elapsed() - self._pause_t0
         self.paused = False
-        if self.playlist:
+        if self.playlist is not None:
             self._hold.start(self.params['interval_ms'])
             self._load_next()              # no-op if already preloaded
         self._update_anim()
@@ -325,6 +347,7 @@ class _SlideshowLogic:
         self.playlist = None
         self.static_path = None
         self._fails = 0
+        self._fell_back = False
         self._hold.stop()
 
     def _changed(self):
@@ -344,16 +367,14 @@ class _SlideshowLogic:
         return w, h
 
     def _load_next(self):
-        if not self.playlist or self.loading or self.pending is not None:
+        if self.playlist is None or self.loading or self.pending is not None:
             return
-        p1 = self.playlist.next()
-        if not p1:
-            return
-        p2 = self.playlist.peek() if self.params.get('pair') else None
-        self._request([p1, p2] if p2 else [p1])
+        self._request()
 
-    def _request(self, paths):
+    def _request(self, paths=None):
+        """Loads `paths`, or the next photo of the playlist."""
         self.loading = True
+        playlist = self.playlist
         gen = self.gen
         W, H = self._target_size()
         margin = KB_MARGIN if self.params.get('kenburns') else 1.0
@@ -363,12 +384,13 @@ class _SlideshowLogic:
         def work():
             res = None
             try:
-                out = compose(paths, W, H, margin, pair)
+                photos = paths or [playlist.next(), playlist.peek() if pair else None]
+                out = compose(photos, W, H, margin, pair) if photos[0] else None
                 if out is not None:
                     img, used_second, centered = out
                     res = {'image': img, 'used_second': used_second, 'centered': centered,
-                           'margin': margin, 'caption': caption_for(paths[0]),
-                           'second': paths[1] if used_second else None}
+                           'margin': margin, 'caption': caption_for(photos[0]),
+                           'second': photos[1] if used_second else None}
             except Exception as e:
                 print(f"[slideshow] compose error: {e}")
             bridge.done.emit(gen, res)
@@ -380,12 +402,19 @@ class _SlideshowLogic:
         self.loading = False
         if res is None:
             self._fails += 1
-            if self.playlist and self._fails < 8:
+            if self.playlist is not None and self._fails < 8:
                 self._load_next()
+                return
+            if self.playlist is not None and not self.paused:
+                self._fails = 0
+                self._hold.start(self.params['interval_ms'])     # the disk may come back
+            if self.fallback and not self._fell_back and (self.static_path is not None or self.cur is None):
+                self._fell_back = True
+                self._request([self.fallback])
             return
         self._fails = 0
-        if res['used_second'] and self.playlist and self.playlist.peek() == res['second']:
-            self.playlist.next()
+        if res['used_second'] and self.playlist is not None and self.playlist.peek() == res['second']:
+            self.playlist.pos += 1
         pix = QPixmap.fromImage(res['image'])
         kb = self._make_kb(pix, res['centered']) if res['margin'] > 1.0 else None
         self.pending = {'pix': pix, 'caption': res['caption'], 'kb': kb, 't0': 0}
@@ -419,7 +448,7 @@ class _SlideshowLogic:
             self.trans_t0 = None
         else:
             self.trans_t0 = now
-        if self.playlist and not self.paused:
+        if self.playlist is not None and not self.paused:
             self._hold.start(self.params['interval_ms'])
             self._load_next()               # preload the next photo
         self._changed()

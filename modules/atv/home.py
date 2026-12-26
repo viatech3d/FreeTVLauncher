@@ -45,11 +45,18 @@ LONG_PRESS_MS = 550
 ADD = 'add'
 MEDIA_BTNS = ('m_prev', 'm_play', 'm_next')
 ROWS_TOP = 600          # y where the rows region starts (design px)
+WEATHER_SOURCE = 'Open-Meteo.com'       # its licence asks to name it wherever the data is
 
 
 def spanish_date(now=None):
     now = now or datetime.now()
     return tr('{0}, {2} {1}').format(DAYS[now.weekday()], now.day, MONTHS[now.month - 1])
+
+
+def sentence_date():
+    """The date starting with a capital (capitalize() would lower the one of the month)."""
+    text = spanish_date()
+    return text[:1].upper() + text[1:]
 
 
 def greeting(now=None):
@@ -119,7 +126,8 @@ class HomeScreen(QWidget):
 
     @staticmethod
     def _row_key(r):
-        return (r['kind'], r['title'] if r['kind'] != 'media' else '')
+        # two apps may give a row the same title
+        return (r['kind'], r.get('key'), r['title'] if r['kind'] != 'media' else '')
 
     def rebuild(self, keep_app=None):
         prev_key = self._row_key(self.rows[self.row]) if self.rows and self.row < len(self.rows) else None
@@ -453,7 +461,12 @@ class HomeScreen(QWidget):
         if self.has_store:
             geo['store'] = QRectF(x, cy - s(24), fm.horizontalAdvance(tr('Store')) + s(48), s(48))
         geo['clock'] = QRectF(self.width() - s(96) - s(100), cy - s(24), s(100), s(48))
-        geo['settings'] = QRectF(geo['clock'].left() - s(32) - s(56), cy - s(28), s(56), s(56))
+        left = geo['clock'].left()
+        weather = getattr(self.L, 'weather', None)
+        if weather and weather.city:            # also without data yet: nothing moves when it arrives
+            left -= s(120)
+            geo['weather'] = QRectF(left, cy - s(24), s(120), s(48))
+        geo['settings'] = QRectF(left - s(32) - s(56), cy - s(28), s(56), s(56))
         geo['bell'] = QRectF(geo['settings'].left() - s(16) - s(56), cy - s(28), s(56), s(56))
         return geo
 
@@ -501,12 +514,37 @@ class HomeScreen(QWidget):
             p.setFont(font(s(24), W.Medium))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, name)
             self._hits.append((r, ('top', key)))
+        now = self.L.weather.now() if 'weather' in geo else None
+        if now:
+            r = geo['weather']
+            self._paint_weather(p, now, r.right(), r, s(30), s(30), s(8), theme.TEXT)
+            f = font(s(14))
+            r = QRectF(r.left(), r.bottom() - s(6), r.width(), s(20))
+            width = QFontMetricsF(f).horizontalAdvance(WEATHER_SOURCE)
+            p.setPen(Qt.PenStyle.NoPen)         # so small, it needs its own dark over a light photo
+            p.setBrush(QColor(0, 0, 0, 170))
+            p.drawRoundedRect(QRectF(r.right() - width - s(8), r.top(), width + s(16), r.height()), s(10), s(10))
+            p.setPen(theme.TEXT_2)
+            p.setFont(f)
+            p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, WEATHER_SOURCE)
         if self.L.config_data.get('show_clock', True):
             p.setPen(theme.TEXT)
             p.setFont(font(s(30)))
             p.drawText(geo['clock'], Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                        datetime.now().strftime('%H:%M'))
         p.restore()
+
+    @staticmethod
+    def _paint_weather(p, now, right, row, icon_px, text_px, gap, color):
+        """Icon and temperature centred on the height of `row`, ending at `right`."""
+        f = font(text_px)
+        x = right - QFontMetricsF(f).horizontalAdvance(now['temp'])
+        p.setPen(color)
+        p.setFont(f)
+        p.drawText(QRectF(x, row.top(), right - x + 1, row.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, now['temp'])
+        if now['icon']:
+            draw_icon(p, now['icon'], QRectF(x - gap - icon_px, row.top(), icon_px, row.height()), color, px=icon_px)
 
     def _paint_badge(self, p, button, count):
         """How many notifications have not been seen, on the corner of the bell."""
@@ -557,7 +595,7 @@ class HomeScreen(QWidget):
         if self.on_handle():
             return self.rows[self.row]['title'], '', '', None
         if self.zone == 'top' or item is None:
-            return (greeting(), spanish_date().capitalize(),
+            return (greeting(), sentence_date(),
                     self._backdrop_caption(), None)
         if item == ADD:
             return tr('Add app'), '', '', None
@@ -906,21 +944,31 @@ class HomeScreen(QWidget):
         g.setColorAt(0, QColor(0, 0, 0, 0))
         g.setColorAt(1, QColor(0, 0, 0, 170))
         p.fillRect(QRectF(0, H_ * 0.55, W_, H_ * 0.45), g)
+        clock, f = datetime.now().strftime('%H:%M'), font(s(110), W.Light)
+        row = QRectF(W_ - s(96) - s(700), H_ - s(96) - s(190), s(700), s(130))
         p.setPen(QColor('white'))
-        p.setFont(font(s(110), W.Light))
-        p.drawText(QRectF(W_ - s(96) - s(700), H_ - s(96) - s(190), s(700), s(130)),
-                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, datetime.now().strftime('%H:%M'))
+        p.setFont(f)
+        p.drawText(row, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, clock)
+        weather = getattr(self.L, 'weather', None)
+        now = weather.now() if weather else None
+        if now:
+            self._paint_weather(p, now, row.right() - QFontMetricsF(f).horizontalAdvance(clock) - s(40), row,
+                                s(56), s(56), s(14), QColor('white'))
+            p.setFont(font(s(16)))
+            p.setPen(with_alpha(QColor('white'), 0.85))
+            p.drawText(QRectF(row.left(), H_ - s(96) - s(4), row.width(), s(24)),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, WEATHER_SOURCE)
         p.setFont(font(s(28)))
         p.setPen(with_alpha(QColor('white'), 0.85))
         p.drawText(QRectF(W_ - s(96) - s(700), H_ - s(96) - s(48), s(700), s(44)),
-                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, spanish_date().capitalize())
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, sentence_date())
         cap = self._backdrop_caption()
         if self.media and self.media.get('status') == 'Playing':
             cap = '♪  ' + ' · '.join(x for x in (self.media.get('title'), self.media.get('artist')) if x)
         if cap:
             p.setFont(font(s(24)))
             p.drawText(QRectF(s(96), H_ - s(96) - s(44), W_ * 0.5, s(44)),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, cap)
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, theme.elide(p, cap, W_ * 0.5))
 
     # ------------------------------------------------------------------ navigation
     def go_home(self):
@@ -1251,7 +1299,9 @@ class HomeScreen(QWidget):
                 self._menu_key(key)
             return
         if self.moving is not None:
-            self._move_key(key)
+            # the press that chose Move, still held, must not drop the app
+            if not ev.isAutoRepeat() or key not in (*OK_KEYS, *BACK_KEYS):
+                self._move_key(key)
             return
         if self.moving_row is not None:
             if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -1380,6 +1430,10 @@ class HomeScreen(QWidget):
             return
         self.L.note_activity()
         act = self._hit(ev.position())
+        if self.moving is not None:
+            if act in (('card', self.row, self.cols.get(self.row)), ('grid', self.grid_idx)):
+                self._finish_move()
+            return
         if self.moving_row is not None:
             if act == ('card', self.row, -1):
                 self._finish_row_move()
@@ -1423,7 +1477,7 @@ class HomeScreen(QWidget):
         return False
 
     def wheelEvent(self, ev):
-        if not self.L.inputs_enabled or self.menu or self.moving_row:
+        if not self.L.inputs_enabled or self.menu or self.moving_row or self.moving is not None:
             return
         d = ev.angleDelta().y() or ev.angleDelta().x()
         if d == 0:

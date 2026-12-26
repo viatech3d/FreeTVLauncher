@@ -1,6 +1,6 @@
 """Settings > Cast from the phone."""
 from modules.atv.panel import Item, Page
-from modules.atv.system_settings import _bg
+from modules.atv.system_settings import PageReading, _bg
 from modules.cast import firewall, player, ssdp
 from modules.i18n import tr
 
@@ -23,6 +23,9 @@ def summary(L):
 
 
 def cast_page(L):
+    walled = PageReading(firewall.on)
+    asking = False
+
     def switch(key):
         from modules.atv.settings import pin_page
 
@@ -39,13 +42,19 @@ def cast_page(L):
         L.panel.refresh()
 
     def allow():
+        nonlocal asking
+
         def done(ok):
+            nonlocal asking
+            asking = False
             if ok:
                 L.set_option('firewall_cast', True)
             L.toast(tr('Phones are allowed now') if ok else tr('The firewall was not changed'),
                     'security', 4000)
             L.panel.refresh()
-        _bg(firewall.allow, done)
+        if not asking:
+            asking = True
+            _bg(firewall.allow, done)
 
     def build():
         c = L.config_data
@@ -58,13 +67,13 @@ def cast_page(L):
         if c.get('cast_youtube') and L.youtube_app() is None:
             items.append(Item('action', tr('Install the YouTube app'), tr('It plays what the phone sends'),
                               icon='download', on=lambda: (L.panel.close(silent=True), L.open_store())))
-        if player.available():
+        if player.available() or c.get('cast_media'):       # on, it can always be turned off
             items.append(Item('toggle', tr('Videos, photos and music'), tr('From apps that send by DLNA'),
                               icon='photo_library', value=lambda: c.get('cast_media', False),
                               on=lambda: switch('cast_media')))
         items.append(Item('action', tr('Name of the TV'), L.cast_name(), icon='label',
                           on=lambda: L.panel.text_input(tr('Name of the TV'), L.cast_name(), rename)))
-        if L.cast.active and firewall.on():
+        if L.cast.active and walled.get(L):
             items.append(Item('action', tr('Allow it in the firewall'),
                               tr('Done. Press OK to repeat it') if c.get('firewall_cast') else tr('Asks for the password'),
                               icon='security', on=allow))
@@ -72,4 +81,5 @@ def cast_page(L):
                                      'screen of the phone cannot be received.')))
         return items
 
-    return Page(tr('Cast from the phone'), build=build)
+    walled.page = Page(tr('Cast from the phone'), build=build)
+    return walled.page

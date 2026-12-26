@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 
+from modules import i18n
 from modules.keyboard import request, wire
 from modules.keyboard.wire import i, s, u
 
@@ -40,7 +41,9 @@ KEYSYMS = {'backspace': 0xff08, 'enter': 0xff0d, 'left': 0xff51, 'right': 0xff53
 class InputMethod:
     def __init__(self, conn, board, scale_class, qt):
         self.conn, self.board, self.qt = conn, board, qt
-        self.screen = (1920, 1080)
+        self.screen = (1920, 1080)  # in pixels
+        self.logical = None         # the same in the units of the desktop, smaller if it is scaled
+        self.factor = 1             # pixels drawn for each unit
         self.context = self.grab = None
         self.serial = 0
         self.visible = False
@@ -56,15 +59,19 @@ class InputMethod:
         self.shm = conn.bind('wl_shm', 1)
         self.output = conn.bind('wl_output', 2, self._on_output)
         panel = conn.bind('zwp_input_panel_v1', 1)
+        if 'zxdg_output_manager_v1' in conn.globals:
+            manager = conn.bind('zxdg_output_manager_v1', 1)
+            conn.send(manager, 1, u(conn.new_id(self._on_logical)) + u(self.output))
         conn.roundtrip()                # the screen size
 
-        self.scale = scale_class(*self.screen)
+        self.scale_class = scale_class
         self.surface = conn.new_id()
         conn.send(self.compositor, 0, u(self.surface))
         panel_surface = conn.new_id()
         conn.send(panel, 0, u(panel_surface) + u(self.surface))
         conn.send(panel_surface, 0, u(self.output) + u(0))      # bottom, centred
-        self._make_buffer(self.screen[0], self.scale(440))
+        self.fitted = None
+        self._fit()
 
         self.timer = qt.QTimer()
         self.timer.timeout.connect(self._repeat)
@@ -80,6 +87,26 @@ class InputMethod:
             flags, width, height = r.u(), r.i(), r.i()
             if flags & 1:
                 self.screen = (width, height)
+        elif opcode == 3:                               # scale
+            self.factor = max(1, r.i())
+
+    def _on_logical(self, opcode, r):
+        if opcode == 1:                                 # logical size
+            self.logical = (r.i(), r.i())
+
+    def _fit(self):
+        """Buffers for the screen as it is now: its mode and scale may change."""
+        n = self.factor
+        width, height = self.logical or (self.screen[0] // n, self.screen[1] // n)
+        if self.fitted == (width, height, n):
+            return
+        if self.fitted:
+            self.conn.send(self.buffer, 0)
+            self.conn.send(self.blank, 0)
+        self.fitted = (width, height, n)
+        self.scale = self.scale_class(width * n, height * n)
+        self._make_buffer(width * n, -(-self.scale(440) // n) * n)
+        self.conn.send(self.surface, 8, i(n))           # the sides must be multiples of it
 
     def _new_buffer(self, width, height):
         """A transparent shared memory buffer: (object, pixels)."""
@@ -96,7 +123,7 @@ class InputMethod:
 
     def _make_buffer(self, width, height):
         self.buffer, self.pixels = self._new_buffer(width, height)
-        self.blank = self._new_buffer(1, 1)[0]
+        self.blank = self._new_buffer(self.factor, self.factor)[0]
         self.size = (width, height)
 
     def _attach(self, buffer, width, height):
@@ -108,6 +135,7 @@ class InputMethod:
     def draw(self):
         if not self.visible:
             return
+        self._fit()
         width, height = self.size
         image = self.qt.QImage(width, height, self.qt.QImage.Format.Format_ARGB32_Premultiplied)
         painter = self.qt.QPainter(image)
@@ -152,8 +180,13 @@ class InputMethod:
             self.conn.send(self.context, 0)
             self.conn.handlers.pop(self.context, None)
             if self.grab:
-                self.conn.handlers.pop(self.grab, None)
+                # its keymap may still be on the way, with a file to close
+                self.conn.handlers[self.grab] = self._on_old_grab
             self.context = self.grab = None
+
+    def _on_old_grab(self, opcode, r):
+        if opcode == 0:
+            self._on_keyboard(opcode, r)
 
     def _grab(self):
         self.grab = self.conn.new_id(self._on_keyboard)
@@ -167,6 +200,8 @@ class InputMethod:
         """Asked for by the user."""
         if not self.context or not self.can_show:
             return
+        # it may have been changed in the launcher since the session started
+        self.board.set_language(i18n.configured() or i18n.system_language())
         self.show()
         self.reveal()
 
@@ -277,7 +312,6 @@ def main():
 
     from PyQt6.QtCore import QSocketNotifier, QTimer
     from PyQt6.QtGui import QGuiApplication, QImage, QPainter
-    from modules import i18n
     from modules.atv import theme
     from modules.keyboard.board import Board
 

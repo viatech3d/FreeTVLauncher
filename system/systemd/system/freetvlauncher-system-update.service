@@ -10,6 +10,8 @@ Wants=network-online.target
 Type=oneshot
 Environment=DEBIAN_FRONTEND=noninteractive
 Environment=NEEDRESTART_MODE=a
+# An upgrade cut short (no power) is finished first: APT refuses to work until then
+ExecStart=-/usr/bin/dpkg --force-confdef --force-confold --configure -a
 ExecStart=/usr/bin/apt-get -q -o DPkg::Lock::Timeout=600 update
 # APT's progress, read by FreeTVLauncher; the folder goes away with the unit
 RuntimeDirectory=freetvlauncher-update
